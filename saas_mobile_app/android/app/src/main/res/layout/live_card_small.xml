@@ -1,0 +1,67 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Live ticket card, collapsed (Figma 08 · 05): icon tile, headline, one line, thin SLA / stage bar.
+     Built by livecard/LiveCardModule.kt. -->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:orientation="horizontal"
+    android:gravity="center_vertical">
+    <FrameLayout
+        android:layout_width="36dp"
+        android:layout_height="36dp"
+        android:background="@drawable/lc_tile">
+      <ImageView
+          android:layout_width="18dp"
+          android:layout_height="18dp"
+          android:layout_gravity="center"
+          android:src="@drawable/ic_lc_wrench"
+          android:importantForAccessibility="no" />
+    </FrameLayout>
+    <LinearLayout
+        android:layout_width="0dp"
+        android:layout_height="wrap_content"
+        android:layout_weight="1"
+        android:layout_marginStart="12dp"
+        android:orientation="vertical">
+      <TextView
+          android:id="@+id/lc_title"
+          android:layout_width="match_parent"
+          android:layout_height="wrap_content"
+          android:maxLines="1"
+          android:ellipsize="end"
+          android:textColor="@color/lc_text"
+          android:textSize="15sp"
+          android:textStyle="bold" />
+      <TextView
+          android:id="@+id/lc_sub"
+          android:layout_width="match_parent"
+          android:layout_height="wrap_content"
+          android:maxLines="1"
+          android:ellipsize="end"
+          android:textColor="@color/lc_sub"
+          android:textSize="12sp" />
+      <ProgressBar
+          android:id="@+id/lc_progress"
+          style="@android:style/Widget.ProgressBar.Horizontal"
+          android:layout_width="match_parent"
+          android:layout_height="4dp"
+          android:layout_marginTop="6dp"
+          android:max="100"
+          android:progressDrawable="@drawable/lc_progress" />
+    </LinearLayout>
+    <TextView
+        android:id="@+id/lc_num"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginStart="8dp"
+        android:background="@drawable/lc_chip"
+        android:paddingStart="8dp"
+        android:paddingEnd="8dp"
+        android:paddingTop="3dp"
+        android:paddingBottom="3dp"
+        android:maxLines="1"
+        android:textColor="@color/lc_tile_fg"
+        android:textSize="11sp"
+        android:textStyle="bold"
+        android:visibility="gone" />
+</LinearLayout>

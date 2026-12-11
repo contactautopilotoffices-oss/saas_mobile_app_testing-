@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Dark notification shade (Figma 08 frames are drawn on the dark shade). -->
+<resources>
+  <color name="lc_text">#F3F6F7</color>
+  <color name="lc_sub">#A9B6BC</color>
+  <color name="lc_tile_bg">#2C3A3E</color>
+  <color name="lc_tile_fg">#DCE9EC</color>
+  <color name="lc_track_todo">#3B474B</color>
+  <color name="lc_track_done">#E8EFF1</color>
+  <color name="lc_dot_todo">#56656B</color>
+  <color name="lc_marker_bg">#FFFFFF</color>
+  <color name="lc_marker_ring">#FFFFFF</color>
+  <color name="lc_label_todo">#7F8C92</color>
+  <color name="lc_label_now">#FFFFFF</color>
+  <color name="lc_btn_primary_bg">#FFFFFF</color>
+  <color name="lc_btn_primary_fg">#10181B</color>
+  <color name="lc_btn_secondary_bg">#384347</color>
+  <color name="lc_btn_secondary_fg">#FFFFFF</color>
+</resources>

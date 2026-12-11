@@ -1,0 +1,245 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Live ticket card, expanded (Figma 08 · 06 / 07 / 12): headline, ticket line, stage track with the
+     "you are here" marker, stage labels, time line, two pill buttons. Built by livecard/LiveCardModule.kt. -->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:orientation="vertical">
+
+  <LinearLayout
+      android:layout_width="match_parent"
+      android:layout_height="wrap_content"
+      android:orientation="horizontal"
+      android:gravity="center_vertical">
+    <FrameLayout
+        android:layout_width="40dp"
+        android:layout_height="40dp"
+        android:background="@drawable/lc_tile">
+      <ImageView
+          android:layout_width="20dp"
+          android:layout_height="20dp"
+          android:layout_gravity="center"
+          android:src="@drawable/ic_lc_wrench"
+          android:importantForAccessibility="no" />
+    </FrameLayout>
+    <LinearLayout
+        android:layout_width="0dp"
+        android:layout_height="wrap_content"
+        android:layout_weight="1"
+        android:layout_marginStart="12dp"
+        android:orientation="vertical">
+      <TextView
+          android:id="@+id/lc_title"
+          android:layout_width="match_parent"
+          android:layout_height="wrap_content"
+          android:maxLines="1"
+          android:ellipsize="end"
+          android:textColor="@color/lc_text"
+          android:textSize="17sp"
+          android:textStyle="bold" />
+      <TextView
+          android:id="@+id/lc_sub"
+          android:layout_width="match_parent"
+          android:layout_height="wrap_content"
+          android:layout_marginTop="1dp"
+          android:maxLines="2"
+          android:ellipsize="end"
+          android:textColor="@color/lc_sub"
+          android:textSize="13sp" />
+    </LinearLayout>
+    <TextView
+        android:id="@+id/lc_num"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginStart="8dp"
+        android:background="@drawable/lc_chip"
+        android:paddingStart="8dp"
+        android:paddingEnd="8dp"
+        android:paddingTop="3dp"
+        android:paddingBottom="3dp"
+        android:maxLines="1"
+        android:textColor="@color/lc_tile_fg"
+        android:textSize="11sp"
+        android:textStyle="bold"
+        android:visibility="gone" />
+  </LinearLayout>
+
+  <LinearLayout
+      android:layout_width="match_parent"
+      android:layout_height="wrap_content"
+      android:layout_marginTop="14dp"
+      android:orientation="horizontal">
+    <FrameLayout
+        android:layout_width="0dp"
+        android:layout_height="26dp"
+        android:layout_weight="1">
+      <LinearLayout
+          android:layout_width="match_parent"
+          android:layout_height="4dp"
+          android:layout_gravity="center_vertical"
+          android:orientation="horizontal">
+        <ImageView android:id="@+id/lc_l0" android:layout_width="0dp" android:layout_height="4dp" android:layout_weight="1" android:importantForAccessibility="no" />
+        <ImageView android:id="@+id/lc_r0" android:layout_width="0dp" android:layout_height="4dp" android:layout_weight="1" android:importantForAccessibility="no" />
+      </LinearLayout>
+      <ImageView android:id="@+id/lc_dot0" android:layout_width="10dp" android:layout_height="10dp" android:layout_gravity="center" android:importantForAccessibility="no" />
+      <ImageView android:id="@+id/lc_mark0" android:layout_width="26dp" android:layout_height="26dp" android:layout_gravity="center" android:src="@drawable/lc_marker" android:visibility="gone" android:importantForAccessibility="no" />
+    </FrameLayout>
+    <FrameLayout
+        android:layout_width="0dp"
+        android:layout_height="26dp"
+        android:layout_weight="1">
+      <LinearLayout
+          android:layout_width="match_parent"
+          android:layout_height="4dp"
+          android:layout_gravity="center_vertical"
+          android:orientation="horizontal">
+        <ImageView android:id="@+id/lc_l1" android:layout_width="0dp" android:layout_height="4dp" android:layout_weight="1" android:importantForAccessibility="no" />
+        <ImageView android:id="@+id/lc_r1" android:layout_width="0dp" android:layout_height="4dp" android:layout_weight="1" android:importantForAccessibility="no" />
+      </LinearLayout>
+      <ImageView android:id="@+id/lc_dot1" android:layout_width="10dp" android:layout_height="10dp" android:layout_gravity="center" android:importantForAccessibility="no" />
+      <ImageView android:id="@+id/lc_mark1" android:layout_width="26dp" android:layout_height="26dp" android:layout_gravity="center" android:src="@drawable/lc_marker" android:visibility="gone" android:importantForAccessibility="no" />
+    </FrameLayout>
+    <FrameLayout
+        android:layout_width="0dp"
+        android:layout_height="26dp"
+        android:layout_weight="1">
+      <LinearLayout
+          android:layout_width="match_parent"
+          android:layout_height="4dp"
+          android:layout_gravity="center_vertical"
+          android:orientation="horizontal">
+        <ImageView android:id="@+id/lc_l2" android:layout_width="0dp" android:layout_height="4dp" android:layout_weight="1" android:importantForAccessibility="no" />
+        <ImageView android:id="@+id/lc_r2" android:layout_width="0dp" android:layout_height="4dp" android:layout_weight="1" android:importantForAccessibility="no" />
+      </LinearLayout>
+      <ImageView android:id="@+id/lc_dot2" android:layout_width="10dp" android:layout_height="10dp" android:layout_gravity="center" android:importantForAccessibility="no" />
+      <ImageView android:id="@+id/lc_mark2" android:layout_width="26dp" android:layout_height="26dp" android:layout_gravity="center" android:src="@drawable/lc_marker" android:visibility="gone" android:importantForAccessibility="no" />
+    </FrameLayout>
+    <FrameLayout
+        android:layout_width="0dp"
+        android:layout_height="26dp"
+        android:layout_weight="1">
+      <LinearLayout
+          android:layout_width="match_parent"
+          android:layout_height="4dp"
+          android:layout_gravity="center_vertical"
+          android:orientation="horizontal">
+        <ImageView android:id="@+id/lc_l3" android:layout_width="0dp" android:layout_height="4dp" android:layout_weight="1" android:importantForAccessibility="no" />
+        <ImageView android:id="@+id/lc_r3" android:layout_width="0dp" android:layout_height="4dp" android:layout_weight="1" android:importantForAccessibility="no" />
+      </LinearLayout>
+      <ImageView android:id="@+id/lc_dot3" android:layout_width="10dp" android:layout_height="10dp" android:layout_gravity="center" android:importantForAccessibility="no" />
+      <ImageView android:id="@+id/lc_mark3" android:layout_width="26dp" android:layout_height="26dp" android:layout_gravity="center" android:src="@drawable/lc_marker" android:visibility="gone" android:importantForAccessibility="no" />
+    </FrameLayout>
+    <FrameLayout
+        android:layout_width="0dp"
+        android:layout_height="26dp"
+        android:layout_weight="1">
+      <LinearLayout
+          android:layout_width="match_parent"
+          android:layout_height="4dp"
+          android:layout_gravity="center_vertical"
+          android:orientation="horizontal">
+        <ImageView android:id="@+id/lc_l4" android:layout_width="0dp" android:layout_height="4dp" android:layout_weight="1" android:importantForAccessibility="no" />
+        <ImageView android:id="@+id/lc_r4" android:layout_width="0dp" android:layout_height="4dp" android:layout_weight="1" android:importantForAccessibility="no" />
+      </LinearLayout>
+      <ImageView android:id="@+id/lc_dot4" android:layout_width="10dp" android:layout_height="10dp" android:layout_gravity="center" android:importantForAccessibility="no" />
+      <ImageView android:id="@+id/lc_mark4" android:layout_width="26dp" android:layout_height="26dp" android:layout_gravity="center" android:src="@drawable/lc_marker" android:visibility="gone" android:importantForAccessibility="no" />
+    </FrameLayout>
+  </LinearLayout>
+
+  <LinearLayout
+      android:layout_width="match_parent"
+      android:layout_height="wrap_content"
+      android:layout_marginTop="4dp"
+      android:orientation="horizontal">
+    <TextView
+        android:id="@+id/lc_lab0"
+        android:layout_width="0dp"
+        android:layout_height="wrap_content"
+        android:layout_weight="1"
+        android:gravity="center"
+        android:maxLines="1"
+        android:textColor="@color/lc_label_todo"
+        android:textSize="11sp" />
+    <TextView
+        android:id="@+id/lc_lab1"
+        android:layout_width="0dp"
+        android:layout_height="wrap_content"
+        android:layout_weight="1"
+        android:gravity="center"
+        android:maxLines="1"
+        android:textColor="@color/lc_label_todo"
+        android:textSize="11sp" />
+    <TextView
+        android:id="@+id/lc_lab2"
+        android:layout_width="0dp"
+        android:layout_height="wrap_content"
+        android:layout_weight="1"
+        android:gravity="center"
+        android:maxLines="1"
+        android:textColor="@color/lc_label_todo"
+        android:textSize="11sp" />
+    <TextView
+        android:id="@+id/lc_lab3"
+        android:layout_width="0dp"
+        android:layout_height="wrap_content"
+        android:layout_weight="1"
+        android:gravity="center"
+        android:maxLines="1"
+        android:textColor="@color/lc_label_todo"
+        android:textSize="11sp" />
+    <TextView
+        android:id="@+id/lc_lab4"
+        android:layout_width="0dp"
+        android:layout_height="wrap_content"
+        android:layout_weight="1"
+        android:gravity="center"
+        android:maxLines="1"
+        android:textColor="@color/lc_label_todo"
+        android:textSize="11sp" />
+  </LinearLayout>
+
+      <TextView
+          android:id="@+id/lc_line"
+          android:layout_width="match_parent"
+          android:layout_height="wrap_content"
+          android:layout_marginTop="8dp"
+          android:maxLines="1"
+          android:ellipsize="end"
+          android:textColor="@color/lc_sub"
+          android:textSize="12sp"
+          android:visibility="gone" />
+
+  <LinearLayout
+      android:id="@+id/lc_buttons"
+      android:layout_width="match_parent"
+      android:layout_height="wrap_content"
+      android:layout_marginTop="12dp"
+      android:layout_marginBottom="2dp"
+      android:orientation="horizontal">
+    <TextView
+        android:id="@+id/lc_btn_secondary"
+        android:layout_width="0dp"
+        android:layout_height="38dp"
+        android:layout_weight="1"
+        android:layout_marginEnd="10dp"
+        android:background="@drawable/lc_btn_secondary"
+        android:gravity="center"
+        android:maxLines="1"
+        android:textColor="@color/lc_btn_secondary_fg"
+        android:textSize="14sp"
+        android:textStyle="bold"
+        android:visibility="gone" />
+    <TextView
+        android:id="@+id/lc_btn_primary"
+        android:layout_width="0dp"
+        android:layout_height="38dp"
+        android:layout_weight="1"
+        android:background="@drawable/lc_btn_primary"
+        android:gravity="center"
+        android:maxLines="1"
+        android:textColor="@color/lc_btn_primary_fg"
+        android:textSize="14sp"
+        android:textStyle="bold"
+        android:visibility="gone" />
+  </LinearLayout>
+</LinearLayout>

@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Live ticket notification card (Figma 08: 05/06/07/12). Light shade; values-night has the dark one. -->
+<resources>
+  <color name="lc_text">#1A2332</color>
+  <color name="lc_sub">#5B6B75</color>
+  <color name="lc_tile_bg">#E3EDEF</color>
+  <color name="lc_tile_fg">#1D4E56</color>
+  <color name="lc_track_todo">#D5DFE2</color>
+  <color name="lc_track_done">#1D4E56</color>
+  <color name="lc_dot_todo">#B9C7CC</color>
+  <color name="lc_marker_bg">#FFFFFF</color>
+  <color name="lc_marker_ring">#1D4E56</color>
+  <color name="lc_label_todo">#8A99A1</color>
+  <color name="lc_label_now">#1D4E56</color>
+  <color name="lc_btn_primary_bg">#1D4E56</color>
+  <color name="lc_btn_primary_fg">#FFFFFF</color>
+  <color name="lc_btn_secondary_bg">#E9EFF1</color>
+  <color name="lc_btn_secondary_fg">#1A2332</color>
+</resources>

@@ -43,7 +43,8 @@ export function useSkeletonColors(forceDark?: boolean) {
   const dark = forceDark ?? themeDark;
   return dark
     ? { base: 'rgba(255,255,255,0.07)', highlight: 'rgba(255,255,255,0.10)', card: 'rgba(255,255,255,0.03)' }
-    : { base: 'rgba(15,23,42,0.07)', highlight: 'rgba(255,255,255,0.65)', card: 'rgba(15,23,42,0.03)' };
+    // Owner 2026-12-14: one skeleton look on every client page, a soft slate-teal block with a white shimmer.
+    : { base: '#E3EAEC', highlight: 'rgba(255,255,255,0.75)', card: '#FFFFFF' };
 }
 
 function Skeleton({ width = '100%', height = 20, borderRadius = 8, style, isDark }: SkeletonProps) {

@@ -18,6 +18,8 @@ import {
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useGlobalSearchParams, useRouter, Stack } from 'expo-router';
+import { CountUp } from '@/components/ui/motion';
+import { SkeletonBar } from '@/components/ops/primitives';
 import { useModuleBack } from '@/lib/useModuleBack';
 import { Ionicons } from '@expo/vector-icons';
 import { FlashList } from '@shopify/flash-list';
@@ -1080,7 +1082,7 @@ const showUpdating = !!isPlaceholderData && isFetching && !isRefreshing && !load
                   ? `${propertyLabel ? `${propertyLabel} · ` : ''}Critical, tenant & stale tickets`
                   : countsReady
                     ? `${propertyLabel ? `${propertyLabel} · ` : ''}${statusCounts[statusFilter] ?? 0} ${statusFilter === 'all' ? 'requests' : (FILTER_TABS.find((t) => t.key === statusFilter)?.label ?? '').toLowerCase()}${statusCounts.sla ? ` · ${statusCounts.sla} past SLA` : ''}`
-                    : `${propertyLabel ? `${propertyLabel} · ` : ''}Loading counts…`}
+                    : `${propertyLabel ? `${propertyLabel} · ` : ''}Counting requests…`}
               </Text>
             </View>
             <Pressable onPress={() => setShowCreateModal(true)} style={[tl.round, { backgroundColor: OC.navy }]} accessibilityLabel="Raise a request">
@@ -1108,11 +1110,15 @@ const showUpdating = !!isPlaceholderData && isFetching && !isRefreshing && !load
                     accessibilityState={{ selected: on }}
                   >
                     <Text style={[tl.tabText, on && { color: '#fff' }]}>{tab.label}</Text>
+                    {/* Owner 2026-12-14 (loading animations): a shimmering spot while counts load, then the
+                        number counts up instead of popping in. */}
                     {countsReady ? (
                       <View style={[tl.count, on ? { backgroundColor: 'rgba(255,255,255,0.22)' } : warn ? { backgroundColor: '#FDECEC' } : null]}>
-                        <Text style={[tl.countText, on ? { color: '#fff' } : warn ? { color: '#BE123C' } : null]}>{n}</Text>
+                        <CountUp value={n} duration={600} style={[tl.countText, on ? { color: '#fff' } : warn ? { color: '#BE123C' } : null]} />
                       </View>
-                    ) : null}
+                    ) : (
+                      <SkeletonBar width={22} height={16} style={{ marginLeft: 6, opacity: on ? 0.5 : 1 }} />
+                    )}
                   </Pressable>
                 );
               })}

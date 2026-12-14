@@ -13,8 +13,10 @@
  * 3. When data is ready, call onReady() which hides splash
  * 4. Children render with data already available
  */
+import { Pulse } from '@/components/ui/motion';
+import { AutopilotLogo } from '@/components/ui/AutopilotLogo';
 import React, { createContext, useContext, useEffect, useState, useRef } from 'react';
-import { View, ActivityIndicator, StyleSheet, Text } from 'react-native';
+import { View, StyleSheet } from 'react-native';
 import { useQueryClient, Query, QueryState } from '@tanstack/react-query';
 
 interface HydrationContextValue {
@@ -122,10 +124,12 @@ export function HydrationGate({ children, onReady }: HydrationGateProps) {
 // ────────────────────────────────────────────────────────────────
 
 export function HydrationLoader() {
+  // Owner 2026-12-14 (loading animations): the Autopilot logo breathing instead of a spinner and "Loading...".
   return (
-    <View style={styles.loader}>
-      <ActivityIndicator size="large" color="#5EEAD4" />
-      <Text style={styles.loaderText}>Loading...</Text>
+    <View style={styles.loader} accessibilityLabel="Loading" accessibilityRole="progressbar">
+      <Pulse>
+        <AutopilotLogo size={120} variant="light" />
+      </Pulse>
     </View>
   );
 }

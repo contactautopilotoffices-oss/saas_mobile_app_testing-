@@ -85,7 +85,7 @@ function shouldRefreshAndRetry(response: Response): boolean {
 function retryPolicyFor(body: unknown): FetchRetryOptions {
   const action = (body as { action?: string } | null)?.action;
   const isMutation = !!action && action !== 'select';
-  return isMutation ? { maxRetries: 1 } : {};
+  return isMutation ? { maxRetries: 1, timeoutMs: WRITE_TIMEOUT_MS } : {};
 }
 
 // ---------------------------------------------------------------------------
@@ -130,6 +130,9 @@ interface QueryFilter {
 // ---------------------------------------------------------------------------
 // Internal fetch helper
 // ---------------------------------------------------------------------------
+
+/** Writes are never replayed, so they get a long single attempt rather than being cut off mid-save. */
+const WRITE_TIMEOUT_MS = 30_000;
 
 async function serverFetch(endpoint: string, body: unknown): Promise<unknown> {
   const retryPolicy = retryPolicyFor(body);
@@ -403,8 +406,10 @@ export const serverApi = {
   async request(endpoint: string, method: string, body?: unknown): Promise<unknown> {
     const payload = body ? JSON.stringify(body) : undefined;
     // Anything that is not a GET changes state, so it must not be auto-replayed.
+    // 2026-12-14: a write gets 30 s, not the 8 s read limit. Creating a ticket can take ~8 s on a slow moment; cutting
+    // it off then showed "failed" for a ticket the server had already saved (and invited a second tap → duplicate).
     const retryPolicy: FetchRetryOptions =
-      method.toUpperCase() === 'GET' ? {} : { maxRetries: 1 };
+      method.toUpperCase() === 'GET' ? {} : { maxRetries: 1, timeoutMs: WRITE_TIMEOUT_MS };
 
     const doFetch = async (tokens: AuthTokens | null) =>
       fetchWithRetry(

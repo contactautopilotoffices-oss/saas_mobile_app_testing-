@@ -11,25 +11,28 @@
  *   - one before photo and one before video, uploaded after the ticket exists;
  *   - Internal switch unless the caller cannot create internal tickets (ticketAccess);
  *   - Mark Critical only for ops / org super admins (canMarkTicketCritical);
- *   - Fix grammar corrects wording; Voice is available on builds with expo-av.
+ *   - Fix grammar corrects wording; Voice records with expo-audio and is turned into text by the server.
  */
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { sounds } from '@/lib/sounds';
+import { track as trackEvent } from '@/lib/analytics';
 import { View, Text, TextInput, Pressable, ScrollView, Modal, StyleSheet, ActivityIndicator, KeyboardAvoidingView, Platform } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { LinearGradient } from 'expo-linear-gradient';
 import { Image } from 'expo-image';
 import type { AudioPlayer } from 'expo-audio';
 import { requireOptionalNativeModule } from 'expo-modules-core';
-import { X, ImagePlus, Sparkles, Mic, Square, EyeOff, TriangleAlert, AtSign, Brain, Check, Video, Building2, Search, ChevronDown } from 'lucide-react-native';
-import Animated, { interpolateColor, ReduceMotion, useAnimatedStyle, useSharedValue, withSpring } from 'react-native-reanimated';
+import { X, ImagePlus, Sparkles, Mic, Square, EyeOff, TriangleAlert, AtSign, Brain, Check, Video, Building2, Search, ChevronDown, Send, CircleCheck } from 'lucide-react-native';
+import Animated, { FadeIn, ZoomIn, withTiming, interpolateColor, ReduceMotion, useAnimatedStyle, useSharedValue, withSpring, type LayoutAnimation } from 'react-native-reanimated';
 import { useAuth } from '@/context';
 import { useRouter } from 'expo-router';
 import { createTicket, fetchUsersList } from '@/utils/api/mobileApi';
 import MediaCaptureModal, { MediaFile } from '@/components/shared/MediaCaptureModal';
 import { cannotCreateInternalTicket, canMarkTicketCritical } from '@/components/tickets/ticketAccess';
 import { enhancePrompt } from '@/utils/ai/promptEnhancer';
-import { startRecording, stopRecording, transcribeAudio } from '@/utils/ai/voiceTranscription';
+import { startRecording, stopRecording, transcribeAudio, VOICE_INPUT_AVAILABLE } from '@/utils/ai/voiceTranscription';
 import { uploadBeforeMedia } from '@/utils/ticketing/beforeMedia';
+import { ProgressEdge, Pulse, RotatingText, SweepLine, WaveDots } from '@/components/ui/motion';
 import { classifyTicket, getSkillGroupDisplayName, getIssueCodeDisplayName, ClassificationResult } from '@/utils/ticketing/classifyTicket';
 import { friendlyError } from '@/lib/errors';
 import { resolveStorageUrl } from '@/lib/storageUrl';
@@ -41,7 +44,15 @@ import type { OpsProperty } from './types';
 import Tap from '@/components/ui/Tap';
 
 // Same staff the mobile/web form lets you tag.
-const MENTION_ROLES = ['property_admin', 'admin', 'manager', 'property_manager', 'facility_manager', 'spoc', 'administrator', 'mst', 'staff', 'security', 'org_super_admin'];
+// Owner 2026-12-14: soft service supervisors could not be @-tagged. Web (saas_one /api/tickets/mention-users)
+// lists every property member and its assignment code treats soft_service_supervisor / _manager as assignable
+// (backend/lib/ticketing/assignment.ts ASSIGNABLE_ROLES), so the soft service team, tech and ops super admins are
+// listed too. Tenants, vendors and back-office roles stay out (owner 2026-12-11: never other tenants).
+const MENTION_ROLES = [
+  'property_admin', 'admin', 'manager', 'property_manager', 'facility_manager', 'spoc', 'administrator',
+  'mst', 'staff', 'security', 'tech', 'org_super_admin', 'ops_super_admin',
+  'soft_service_supervisor', 'soft_service_manager', 'soft_service_staff',
+];
 
 // Same quick-completion chips as the existing form.
 function suggestionsFor(text: string): string[] {
@@ -55,8 +66,8 @@ function suggestionsFor(text: string): string[] {
   return [];
 }
 
-// Voice uses expo-av; its native module is left out of this build (package.json expo.autolinking.exclude).
-const VOICE_AVAILABLE = !!requireOptionalNativeModule('ExponentAV');
+// Voice records with expo-audio (utils/ai/voiceTranscription); hidden only on a build without its native module.
+const VOICE_AVAILABLE = VOICE_INPUT_AVAILABLE;
 const INTERNAL_SWITCH_SOUND = require('../../assets/sounds/request-internal.wav');
 const CRITICAL_SWITCH_SOUND = require('../../assets/sounds/request-critical.wav');
 const SWITCH_OFF_COLOR = '#DCE3E8';
@@ -74,6 +85,21 @@ type CreatedRequest = {
   failedMedia: MediaFile[];
   uploadingMedia: boolean;
 };
+
+/** Property names are stored with stray trailing commas ("D Mafatlal Chambers ,"). */
+const cleanName = (n?: string | null) => String(n ?? '').replace(/[\s,]+$/, '');
+
+/** The paper plane flies off up-right when sending starts. */
+function PlaneOut(): LayoutAnimation {
+  'worklet';
+  return {
+    initialValues: { opacity: 1, transform: [{ translateX: 0 }, { translateY: 0 }, { rotate: '0deg' }] as any },
+    animations: {
+      opacity: withTiming(0, { duration: 260 }),
+      transform: [{ translateX: withTiming(26, { duration: 260 }) }, { translateY: withTiming(-18, { duration: 260 }) }, { rotate: withTiming('-18deg', { duration: 260 }) }] as any,
+    },
+  };
+}
 
 export default function RaiseRequest({
   visible,
@@ -128,14 +154,19 @@ export default function RaiseRequest({
   useEffect(() => {
     if (visible && initialPropertyId) setPropertyId(initialPropertyId);
   }, [visible, initialPropertyId]);
+  useEffect(() => {
+    if (visible) trackEvent('request_raise_opened');
+  }, [visible]);
 
   const internalBlocked = cannotCreateInternalTicket(membership as any, propertyId);
   const showCritical = canMarkTicketCritical(membership as any);
 
   // Staff of the chosen property for @mentions.
   useEffect(() => {
-    // Tenants / clients never @mention (web TicketCreateModal disables mentions for them).
-    if (!visible || !propertyId || internalBlocked) {
+    // Tenants / clients @mention too: the web tenant screen (saas_one TenantTicketingDashboard) offers it and both
+    // servers take the tagged person as the assignee on create. Owner 2026-12-11: "@ to assigning ticket is not
+    // working". Only staff roles are listed (MENTION_ROLES), never other tenants.
+    if (!visible || !propertyId) {
       setUsers([]);
       return;
     }
@@ -153,7 +184,7 @@ export default function RaiseRequest({
     return () => {
       cancelled = true;
     };
-  }, [visible, propertyId, internalBlocked]);
+  }, [visible, propertyId]);
 
   // Live AI preview of the category, as the user types (debounced like the existing form).
   useEffect(() => {
@@ -190,7 +221,7 @@ export default function RaiseRequest({
     updateDescription(text);
     const at = text.lastIndexOf('@');
     const q = at >= 0 ? text.slice(at + 1) : null;
-    setMentionQuery(!internalBlocked && q != null && !/[\s\n]/.test(q) ? q : null);
+    setMentionQuery(q != null && !/[\s\n]/.test(q) ? q : null);
   };
 
   const pickMention = (u: { id: string; full_name: string }) => {
@@ -249,6 +280,7 @@ export default function RaiseRequest({
     setEnhancing(true);
     try {
       const better = await enhancePrompt(original);
+      trackEvent('grammar_fix_used', { changed: !!better?.trim() && better.trim() !== original.trim() });
       if (descriptionRevision.current !== revision) return;
       if (!better?.trim()) {
         setGrammarNotice('Grammar correction is currently unavailable.');
@@ -272,6 +304,7 @@ export default function RaiseRequest({
       setSeconds(0);
       const text = uri ? await transcribeAudio(uri) : null;
       setTranscribing(false);
+      trackEvent('voice_input_used', { understood: !!text });
       if (text) updateDescription((d) => (d ? `${d} ${text}` : text));
       else setError('Could not understand the recording.');
       return;
@@ -288,12 +321,18 @@ export default function RaiseRequest({
     if (!description.trim()) return setError('Describe the issue first.');
     if (!organizationId || !propertyId) return setError('Choose the property this is for.');
     submittingRef.current = true;
+    sounds.tap();
     setSubmissionPhase('request');
     setError(null);
     try {
       const result = await createTicket({
         description: description.trim(),
-        title: description.split('\n')[0].slice(0, 80),
+        // The @tag assigns the ticket; it is not part of the title ("Cleaning is required.@Akshay").
+        title: (tagged ? description.split(`@${tagged.full_name}`).join(' ') : description)
+          .split('\n')[0]
+          .replace(/\s+/g, ' ')
+          .trim()
+          .slice(0, 80),
         propertyId,
         organizationId,
         isInternal: isInternal && !internalBlocked,
@@ -304,6 +343,13 @@ export default function RaiseRequest({
       if (result.error || !result.ticket) throw new Error(result.error || "Couldn't confirm the request.");
       const ticket = result.ticket;
       const attachments = [beforeMedia.image, beforeMedia.video].filter((file): file is MediaFile => !!file);
+      sounds.success();
+      trackEvent('request_raised', {
+        photo: !!beforeMedia.image,
+        video: !!beforeMedia.video,
+        critical: showCritical && isCritical,
+        tagged: !!tagged,
+      });
       setCreated({
         id: ticket.id,
         number: ticket.ticket_number ?? null,
@@ -328,6 +374,7 @@ export default function RaiseRequest({
         });
       }
     } catch (e) {
+      trackEvent('request_raise_failed');
       setError(friendlyError(e, "Couldn't raise the request. Please try again."));
     } finally {
       submittingRef.current = false;
@@ -369,9 +416,10 @@ export default function RaiseRequest({
             <Text style={ok.title}>Request submitted!</Text>
             <Text style={ok.sub}>{created.number ? `${created.number} · the team has been notified` : 'The team has been notified'}</Text>
             {created.uploadingMedia ? (
-              <View style={[s.error, ok.mediaStatus]}>
-                <ActivityIndicator size="small" color={OC.primary} />
-                <Text style={s.errorText}>Attaching before {created.attachmentCount === 2 ? 'photo and video' : 'media'}…</Text>
+              // Owner 2026-12-14 (loading animations): a moving line instead of a spinner while photos upload.
+              <View style={[ok.mediaStatus, ok.uploadBox]}>
+                <Text style={ok.uploadText}>Attaching before {created.attachmentCount === 2 ? 'photo and video' : 'photo'}…</Text>
+                <SweepLine />
               </View>
             ) : created.failedMedia.length ? (
               <View style={[s.error, ok.mediaStatus]}>
@@ -386,7 +434,10 @@ export default function RaiseRequest({
                 )}
               </View>
             ) : created.attachmentCount > 0 ? (
-              <Text style={[ok.sub, ok.mediaStatus]}>{created.attachmentCount === 2 ? 'Before photo and video attached' : 'Before attachment added'}</Text>
+              <Animated.View entering={ZoomIn.springify().damping(14)} style={[ok.mediaStatus, ok.attached]}>
+                <CircleCheck size={16} color={OC.successText} />
+                <Text style={ok.attachedText}>{created.attachmentCount === 2 ? 'Before photo and video attached' : 'Before attachment added'}</Text>
+              </Animated.View>
             ) : null}
             {created.ai ? (
               <LinearGradient colors={[OC.heroFrom, OC.heroTo]} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={ok.card}>
@@ -428,7 +479,7 @@ export default function RaiseRequest({
         <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined} style={{ flex: 1 }}>
           <ScrollView
             pointerEvents={submitting ? 'none' : 'auto'}
-            contentContainerStyle={{ paddingTop: insets.top + 12, paddingHorizontal: 20, paddingBottom: 24, gap: 16 }}
+            contentContainerStyle={{ paddingTop: insets.top + 12, paddingHorizontal: 20, paddingBottom: insets.bottom + 110, gap: 16 }}
             keyboardShouldPersistTaps="handled"
             showsVerticalScrollIndicator={false}
           >
@@ -462,7 +513,7 @@ export default function RaiseRequest({
                     .map((p) => (
                       <FilterChip
                         key={p.id}
-                        label={p.name}
+                        label={cleanName(p.name)}
                         leading={<PropertyThumbnail imageUrl={p.imageUrl} compact />}
                         active={propertyId === p.id}
                         onPress={() => setPropertyId(p.id)}
@@ -574,13 +625,13 @@ export default function RaiseRequest({
             {/* AI classification preview */}
             {description.trim().length >= 5 && (classifying || classification) ? (
               <View style={[s.card, { flexDirection: 'row', alignItems: 'center' }]}>
-                <View style={[s.iconBox, { backgroundColor: TINT.purple.bg }]}>
-                  <Brain size={18} color={TINT.purple.fg} />
-                </View>
+                <Pulse active={classifying || !classification} style={[s.iconBox, { backgroundColor: TINT.purple.bg }]}>
+                  {classifying || !classification ? <Sparkles size={18} color={TINT.purple.fg} /> : <Brain size={18} color={TINT.purple.fg} />}
+                </Pulse>
                 <View style={{ flex: 1, marginLeft: 12 }}>
                   <Text style={s.rowTitle}>AI category</Text>
                   {classifying || !classification ? (
-                    <Text style={s.rowSub}>Reading your description…</Text>
+                    <RotatingText style={s.rowSub} lines={['Reading your issue…', 'Finding the right team…', 'Checking how urgent it is…']} />
                   ) : (
                     <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 6 }}>
                       <Pill text={getSkillGroupDisplayName(classification.skill_group)} bg={TINT.slate.bg} fg={OC.primaryDark} />
@@ -593,7 +644,6 @@ export default function RaiseRequest({
                     </View>
                   )}
                 </View>
-                {classifying ? <ActivityIndicator size="small" color={OC.primary} /> : null}
               </View>
             ) : null}
 
@@ -618,11 +668,24 @@ export default function RaiseRequest({
             ) : null}
           </ScrollView>
 
-          {/* Primary action */}
-          <View style={[s.footer, { paddingBottom: Math.max(insets.bottom, 12) + 8 }]}>
-            <Tap onPress={submit} disabled={!canSubmit} style={[s.primary, !canSubmit && { opacity: 0.45 }]} accessibilityRole="button">
-              {submitting ? <ActivityIndicator color="#fff" /> : null}
-              <Text style={s.primaryText}>{submissionPhase === 'media' ? 'Uploading attachments…' : submitting ? 'Raising request…' : isCritical ? 'Raise critical request' : 'Raise request'}</Text>
+          {/* Primary action: floating pill over the form (owner 2026-12-14), lifts with the keyboard */}
+          <View pointerEvents="box-none" style={[s.footer, { paddingBottom: Math.max(insets.bottom, 12) + 10 }]}>
+            {/* Owner 2026-12-14 ("submit button animation is not good"): on send the plane flies off, three dots wave
+                beside the words and a thin bar fills along the bottom edge; the pill stays navy throughout. */}
+            <Tap onPress={submit} disabled={!canSubmit} style={[s.primary, canSubmit || submitting ? s.primaryReady : s.primaryIdle, { overflow: 'hidden' }]} accessibilityRole="button" accessibilityState={{ busy: submitting, disabled: !canSubmit }}>
+              {submitting ? (
+                <Animated.View key="dots" entering={FadeIn.delay(180).duration(200)}>
+                  <WaveDots />
+                </Animated.View>
+              ) : (
+                <Animated.View key="plane" entering={FadeIn.duration(200)} exiting={PlaneOut}>
+                  <Send size={18} color={canSubmit ? '#fff' : OC.textMuted} />
+                </Animated.View>
+              )}
+              <Animated.Text key={submissionPhase ?? 'idle'} entering={FadeIn.duration(220)} style={[s.primaryText, !canSubmit && !submitting && { color: OC.textMuted }]}>
+                {submissionPhase === 'media' ? 'Attaching photos' : submitting ? 'Raising request' : isCritical ? 'Raise critical request' : 'Raise request'}
+              </Animated.Text>
+              <ProgressEdge busy={submitting} runKey={submissionPhase} />
             </Tap>
           </View>
         </KeyboardAvoidingView>
@@ -676,7 +739,7 @@ export default function RaiseRequest({
                       >
                         <PropertyThumbnail imageUrl={p.imageUrl} />
                         <Text style={[s.pickerRowText, active && { color: OC.primaryDark, fontFamily: OF.display }]} numberOfLines={1}>
-                          {p.name}
+                          {cleanName(p.name)}
                         </Text>
                         {active ? <Check size={16} color={OC.primaryDark} /> : null}
                       </Tap>
@@ -864,7 +927,7 @@ const s = StyleSheet.create({
   attachmentRemove: { width: 36, minHeight: 44, alignItems: 'center', justifyContent: 'center', marginRight: 3 },
   listening: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   tools: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8, borderTopWidth: 1, borderTopColor: OC.hairline, paddingTop: 10 },
-  pill: { flexDirection: 'row', alignItems: 'center', gap: 6, height: 36, paddingHorizontal: 13, borderRadius: OR.pill, borderWidth: 1, borderColor: OC.border, backgroundColor: '#fff' },
+  pill: { flexDirection: 'row', alignItems: 'center', gap: 6, minHeight: 36, paddingHorizontal: 13, borderRadius: OR.pill, borderWidth: 1, borderColor: OC.border, backgroundColor: '#fff' },
   pillText: { fontFamily: OF.body, fontSize: 13, color: OC.primaryDark },
   undo: { justifyContent: 'center', minHeight: 36, paddingHorizontal: 8 },
   undoText: { fontFamily: OF.display, fontSize: 13, color: OC.primaryDark },
@@ -877,8 +940,10 @@ const s = StyleSheet.create({
   knob: { width: 20, height: 20, borderRadius: 10, backgroundColor: '#fff', alignItems: 'center', justifyContent: 'center' },
   error: { flexDirection: 'row', alignItems: 'center', gap: 8, backgroundColor: '#FDECEC', borderRadius: 14, padding: 12 },
   errorText: { flex: 1, fontFamily: OF.body, fontSize: 13, color: OC.errorText },
-  footer: { paddingHorizontal: 20, paddingTop: 10, backgroundColor: 'rgba(243,246,247,0.96)', borderTopWidth: 1, borderTopColor: OC.hairline },
-  primary: { minHeight: 54, borderRadius: 18, backgroundColor: OC.navy, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 10, padding: 10 },
+  footer: { position: 'absolute', left: 0, right: 0, bottom: 0, paddingHorizontal: 20 },
+  primary: { minHeight: 58, borderRadius: 999, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 10, paddingHorizontal: 22, paddingVertical: 10 },
+  primaryReady: { backgroundColor: OC.navy, shadowColor: '#0B1B20', shadowOpacity: 0.28, shadowRadius: 18, shadowOffset: { width: 0, height: 10 }, elevation: 12 },
+  primaryIdle: { backgroundColor: '#FFFFFF', borderWidth: 1, borderColor: OC.border, shadowColor: '#0B1B20', shadowOpacity: 0.1, shadowRadius: 12, shadowOffset: { width: 0, height: 6 }, elevation: 6 },
   primaryText: { fontFamily: OF.display, fontSize: 15, color: '#fff' },
   propAllBtn: { flexDirection: 'row', alignItems: 'center', gap: 5, backgroundColor: '#EEF3F4', borderRadius: OR.pill, paddingHorizontal: 10, paddingVertical: 5 },
   propAllText: { fontFamily: OF.display, fontSize: 12, color: OC.primaryDark },
@@ -886,7 +951,7 @@ const s = StyleSheet.create({
   pickerSheet: { backgroundColor: '#fff', borderTopLeftRadius: 26, borderTopRightRadius: 26, padding: 20, gap: 12 },
   pickerHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
   pickerClose: { width: 38, height: 38, borderRadius: 19, backgroundColor: OC.bg, alignItems: 'center', justifyContent: 'center' },
-  pickerSearch: { flexDirection: 'row', alignItems: 'center', gap: 8, height: 44, borderRadius: 14, borderWidth: 1, borderColor: OC.border, backgroundColor: OC.bg, paddingHorizontal: 12 },
+  pickerSearch: { flexDirection: 'row', alignItems: 'center', gap: 8, minHeight: 44, borderRadius: 14, borderWidth: 1, borderColor: OC.border, backgroundColor: OC.bg, paddingHorizontal: 12 },
   pickerInput: { flex: 1, fontFamily: OF.body, fontSize: 14, color: OC.text, paddingVertical: 0 },
   propertyThumb: { width: 44, height: 44, borderRadius: 11, backgroundColor: TINT.slate.bg, alignItems: 'center', justifyContent: 'center', overflow: 'hidden' },
   propertyThumbCompact: { width: 26, height: 26, borderRadius: 13 },
@@ -904,6 +969,10 @@ const ok = StyleSheet.create({
   title: { fontFamily: OF.display, fontSize: 26, color: OC.text, marginTop: 28 },
   sub: { fontFamily: OF.body, fontSize: 14, color: OC.textMuted, marginTop: 6, textAlign: 'center' },
   mediaStatus: { alignSelf: 'stretch', marginTop: 12 },
+  uploadBox: { gap: 8, paddingHorizontal: 14, paddingVertical: 12, borderRadius: 14, backgroundColor: '#F1F5F6' },
+  uploadText: { fontFamily: OF.body, fontSize: 13, color: OC.textMuted },
+  attached: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, alignSelf: 'center', paddingHorizontal: 12, paddingVertical: 7, borderRadius: 999, backgroundColor: '#E7F6EE' },
+  attachedText: { fontFamily: OF.display, fontSize: 12.5, color: OC.successText },
   card: { alignSelf: 'stretch', borderRadius: 26, padding: 20, marginTop: 28 },
   cardLabel: { fontFamily: OF.body, fontSize: 13, color: 'rgba(255,255,255,0.72)' },
   conf: { backgroundColor: 'rgba(110,231,183,0.18)', borderRadius: 999, paddingHorizontal: 10, paddingVertical: 4 },
@@ -914,7 +983,7 @@ const ok = StyleSheet.create({
   cellLabel: { fontFamily: OF.body, fontSize: 12, color: 'rgba(255,255,255,0.6)' },
   cellValue: { fontFamily: OF.display, fontSize: 16, color: '#fff', marginTop: 2 },
   btns: { flexDirection: 'row', gap: 12, alignSelf: 'stretch' },
-  btn: { flex: 1, height: 56, borderRadius: 18, backgroundColor: OC.navy, alignItems: 'center', justifyContent: 'center' },
+  btn: { flex: 1, minHeight: 56, borderRadius: 18, backgroundColor: OC.navy, alignItems: 'center', justifyContent: 'center' },
   btnGhost: { backgroundColor: '#fff', borderWidth: 1, borderColor: OC.border },
   btnText: { fontFamily: OF.display, fontSize: 15, color: '#fff' },
 });

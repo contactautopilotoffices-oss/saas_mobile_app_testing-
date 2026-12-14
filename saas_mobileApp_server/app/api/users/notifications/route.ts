@@ -115,6 +115,14 @@ export async function GET(request: NextRequest) {
       }
     }
 
+    // notifications.created_at is "timestamp without time zone" holding UTC. Sent as-is, phones read it as
+    // local time (India: every row looked 5h 30m old), so mark it as UTC.
+    enrichedData = (enrichedData ?? []).map((n: any) =>
+      typeof n?.created_at === "string" && /T\d{2}:\d{2}(:\d{2}(\.\d+)?)?$/.test(n.created_at)
+        ? { ...n, created_at: `${n.created_at}Z` }
+        : n
+    );
+
     return NextResponse.json({ success: true, data: enrichedData });
   } catch (error) {
     console.error("[saas-mobile-server] GET /api/users/notifications error:", error);

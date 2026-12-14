@@ -10,6 +10,12 @@ export const OC = {
   primary: '#708F96',
   primaryLight: '#8AA5AC',
   primaryDark: '#5A737A',
+  primarySoft: '#E6EEF0',
+  // Web --secondary (bronze), saas_one/app/globals.css
+  secondary: '#AA895F',
+  secondaryLight: '#C4A479',
+  secondaryDark: '#8F7350',
+  secondarySoft: '#F5EEE4',
   // Surface and text
   // Rich deep slate-teal (#2E474F / #23383E -> #3A565F) anchored in web hue (#708F96 / #5A737A) for high contrast.
   navy: '#2E474F',

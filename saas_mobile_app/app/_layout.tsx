@@ -1,7 +1,8 @@
 // @ts-nocheck
 import React, { useEffect, Component, ReactNode, useState, useCallback, useRef } from 'react';
 import { initSentry, Sentry } from '@/lib/sentry';
-import { Stack, usePathname } from 'expo-router';
+import { Stack, usePathname, useSegments } from 'expo-router';
+import { startAnalytics, trackScreen } from '@/lib/analytics';
 import { StatusBar } from 'expo-status-bar';
 import * as Font from 'expo-font';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
@@ -24,6 +25,7 @@ import { AppToast } from '@/components/ui/AppToast';
 import NetworkPill from '@/components/shared/NetworkPill';
 import { AppDialogHost, installAppDialog } from '@/components/ui/AppDialog';
 import { SuccessHost, markMotionReady } from '@/components/ops/Motion';
+import { preloadSounds } from '@/lib/sounds';
 import LiveTicketsHost from '@/components/liveTickets/LiveTicketsHost';
 
 // Every Alert.alert in the app uses the app-styled dialog (audit 2026-11-20).
@@ -290,6 +292,8 @@ function AppContent({
     console.log('[RootLayout] Animated splash complete');
     perfMark('splash done');
     markMotionReady(); // count-ups animate only once the home is visible
+    preloadSounds(); // submit tap / success chime ready with no first-play delay
+    startAnalytics(); // usage events → our server (lib/analytics)
     markStartupDone(); // background jobs may start now (lib/startup)
     setSplashAnimationComplete(true);
   }, [setSplashAnimationComplete]);
@@ -338,6 +342,13 @@ function AppContent({
   //  - arrived on a home that reports its data: close when the data is there, at most 6 s after arriving;
   //  - arrived anywhere else (property choice, approval wait, HR…): close at once.
   const pathname = usePathname() || '';
+  const segments = useSegments() as string[];
+  // Usage analytics: one screen_view per route change (route pattern, ids removed).
+  const segKey = segments.join('/');
+  useEffect(() => {
+    trackScreen(pathname, segments);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [segKey, pathname]);
   const onAuthScreen = pathname === '/login' || pathname.startsWith('/callback');
   const onHomeRoute = pathname.startsWith('/property/') || pathname.startsWith('/super-admin');
   const [loaderArrivalOver, setLoaderArrivalOver] = useState(false);

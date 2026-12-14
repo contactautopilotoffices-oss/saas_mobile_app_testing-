@@ -12,16 +12,18 @@ import { Initials } from '@/components/ops/DetailParts';
 import { time12, hoursBetween, hoursLabel, toMins } from './slotRules';
 
 type Tone = { fg: string; bg: string; soft: string };
+// Owner 2026-12-14: web primary (#708F96 slate teal) and secondary (#AA895F bronze) only, no rainbow.
+// Today = primary, happening now = secondary, later days = deep slate, done = grey; red only for cancelled/rejected.
 const T: Record<string, Tone> = {
-  today: { fg: '#059669', bg: '#E7F8F1', soft: '#F3FBF8' },
-  now: { fg: '#D97706', bg: '#FEF3C7', soft: '#FFFBEB' },
-  tomorrow: { fg: '#2563EB', bg: '#E0EAFE', soft: '#F5F8FF' },
-  later: { fg: '#7C3AED', bg: '#EFE8FE', soft: '#FAF7FF' },
-  done: { fg: '#0E7490', bg: '#DDF1F6', soft: '#F3FAFC' },
-  cancelled: { fg: '#DC2626', bg: '#FDECEC', soft: '#FFF7F7' },
-  pending: { fg: '#B45309', bg: '#FEF6E4', soft: '#FFFCF5' },
-  approved: { fg: '#047857', bg: '#E7F8F1', soft: '#F3FBF8' },
-  rejected: { fg: '#BE123C', bg: '#FDECEC', soft: '#FFF7F7' },
+  today: { fg: '#5A737A', bg: '#E6EEF0', soft: '#F7FAFB' },
+  now: { fg: '#8F7350', bg: '#F5EEE4', soft: '#FCF9F4' },
+  tomorrow: { fg: '#2E474F', bg: '#E3EAEC', soft: '#FFFFFF' },
+  later: { fg: '#2E474F', bg: '#E3EAEC', soft: '#FFFFFF' },
+  done: { fg: '#64748B', bg: '#EEF1F4', soft: '#FAFBFC' },
+  cancelled: { fg: '#B91C1C', bg: '#FBEAEA', soft: '#FDF8F8' },
+  pending: { fg: '#8F7350', bg: '#F5EEE4', soft: '#FCF9F4' },
+  approved: { fg: '#5A737A', bg: '#E6EEF0', soft: '#F7FAFB' },
+  rejected: { fg: '#B91C1C', bg: '#FBEAEA', soft: '#FDF8F8' },
 };
 
 /** Skip filler like "..", "-" or blank notes. */
@@ -99,8 +101,11 @@ export function MyBookingCard({
   isMine = true,
   canCancel,
   onCancel,
+  highlight,
 }: {
   item: any;
+  /** Opened from "Your next booking": outlined for a few seconds. */
+  highlight?: boolean;
   /** The booking has ended. */
   isPast: boolean;
   showBooker?: boolean;
@@ -118,13 +123,13 @@ export function MyBookingCard({
   const booker = item.tenant?.full_name || 'Colleague';
 
   return (
-    <View style={[c.card, { backgroundColor: tone.soft }]}>
+    <View style={[c.card, { backgroundColor: tone.soft }, highlight && { borderWidth: 2, borderColor: tone.fg }]}>
       <View style={[c.accent, { backgroundColor: tone.fg }]} />
       <View style={{ flex: 1 }}>
         <View style={c.top}>
           <View style={[c.dateTile, { backgroundColor: tone.bg }]}>
-            <Text style={[c.dateMonth, { color: tone.fg }]}>{d.toLocaleDateString('en-GB', { month: 'short' }).toUpperCase()}</Text>
-            <Text style={[c.dateDay, { color: tone.fg }]}>{d.getDate()}</Text>
+            <Text style={[c.dateMonth, { color: tone.fg }]} maxFontSizeMultiplier={1}>{d.toLocaleDateString('en-GB', { month: 'short' }).toUpperCase()}</Text>
+            <Text style={[c.dateDay, { color: tone.fg }]} maxFontSizeMultiplier={1}>{d.getDate()}</Text>
             <Text style={[c.dateWeek, { color: tone.fg }]}>{d.toLocaleDateString('en-GB', { weekday: 'short' })}</Text>
           </View>
           <View style={{ flex: 1, minWidth: 0 }}>
@@ -282,11 +287,11 @@ const c = StyleSheet.create({
     backgroundColor: 'rgba(255,255,255,0.7)',
   },
   footText: { fontFamily: OF.body, fontSize: 12, color: OC.textSoft },
-  cancelBtn: { flexDirection: 'row', alignItems: 'center', gap: 6, height: 36, paddingHorizontal: 14, borderRadius: 18, backgroundColor: '#FDECEC' },
+  cancelBtn: { flexDirection: 'row', alignItems: 'center', gap: 6, minHeight: 36, paddingHorizontal: 14, borderRadius: 18, backgroundColor: '#FDECEC' },
   cancelText: { fontFamily: OF.display, fontSize: 13, color: OC.errorText },
   groupRow: { flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 6, marginBottom: 10, marginLeft: 4 },
   groupDot: { width: 8, height: 8, borderRadius: 4 },
   groupTitle: { fontFamily: OF.display, fontSize: 15, color: OC.text },
-  groupCount: { minWidth: 22, height: 22, borderRadius: 11, paddingHorizontal: 6, backgroundColor: '#E8EEF2', alignItems: 'center', justifyContent: 'center' },
+  groupCount: { minWidth: 22, minHeight: 22, borderRadius: 11, paddingHorizontal: 6, backgroundColor: '#E8EEF2', alignItems: 'center', justifyContent: 'center' },
   groupCountText: { fontFamily: OF.display, fontSize: 12, color: OC.textMuted },
 });

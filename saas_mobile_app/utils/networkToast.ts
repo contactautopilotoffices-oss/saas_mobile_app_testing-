@@ -6,14 +6,23 @@
  */
 import { showNetworkPill } from '@/components/shared/NetworkPill';
 
-let lastErrorTime = 0;
-const ERROR_THROTTLE_MS = 4000;
+let lastShown = 0;
+let recentFailures: number[] = [];
+/** Owner 2026-12-14: the pill popped up for single background blips (a 15 s refresh timing out) and looked
+ *  broken. It now needs FAILURES_TO_SHOW failures within WINDOW_MS (a real connection problem, not one slow
+ *  request), and shows at most once per QUIET_MS. Screens still show their own inline errors. */
+const FAILURES_TO_SHOW = 2;
+const WINDOW_MS = 15_000;
+const QUIET_MS = 30_000;
 
 /** A request failed for a connection reason. */
 export function showNetworkErrorToast(_detail?: string) {
   const now = Date.now();
-  if (now - lastErrorTime < ERROR_THROTTLE_MS) return;
-  lastErrorTime = now;
+  recentFailures = [...recentFailures.filter((t) => now - t < WINDOW_MS), now];
+  if (recentFailures.length < FAILURES_TO_SHOW) return;
+  if (now - lastShown < QUIET_MS) return;
+  lastShown = now;
+  recentFailures = [];
   showNetworkPill('error');
 }
 

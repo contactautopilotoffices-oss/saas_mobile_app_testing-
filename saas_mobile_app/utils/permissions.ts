@@ -1,9 +1,10 @@
 import { Alert, Linking, Platform } from 'react-native';
-// Safely load expo-av (not available in generic Expo Go)
-let AudioModule: any = null;
+// Microphone permission comes from expo-audio (expo-av is not in this build).
+let AudioModule: { requestPermissionsAsync: () => Promise<{ status: string; canAskAgain: boolean }> } | null = null;
 try {
   // eslint-disable-next-line @typescript-eslint/no-var-requires
-  AudioModule = require('expo-av')?.Audio || null;
+  const audio = require('expo-audio');
+  AudioModule = audio?.requestRecordingPermissionsAsync ? { requestPermissionsAsync: audio.requestRecordingPermissionsAsync } : null;
 } catch {
   AudioModule = null;
 }
@@ -30,7 +31,7 @@ function showSettingsAlert(title: string, message: string) {
  * If previously denied permanently, prompts the user to open System Settings.
  */
 export async function requestAudioPermissionWithSettings(): Promise<boolean> {
-  if (!AudioModule?.requestPermissionsAsync) return true;
+  if (!AudioModule?.requestPermissionsAsync) return false;
   const { status, canAskAgain } = await AudioModule.requestPermissionsAsync();
   if (status === 'granted') return true;
 

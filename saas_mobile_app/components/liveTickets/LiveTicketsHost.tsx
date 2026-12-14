@@ -9,6 +9,7 @@ import * as Notifications from 'expo-notifications';
 import { router } from 'expo-router';
 import { useAuth } from '@/hooks/useAuth';
 import { notifeeMod, ensureChannels } from '@/lib/liveTickets/notifee';
+import { track } from '@/lib/analytics';
 import { loadAlertSettings, setAlertSettings } from '@/lib/liveTickets/settings';
 import { BREAK_ID } from '@/lib/liveTickets/reminders';
 import { setLiveScope, syncLiveTickets } from '@/lib/liveTickets/sync';
@@ -27,8 +28,14 @@ export async function endBreak() {
 
 /** One place for every tap on our own notifications and their buttons. */
 function handlePress(id: string, data: Record<string, any> | undefined) {
+  track('notification_opened', { kind: String(data?.kind ?? 'ticket'), action: id });
   const ticketId = String(data?.ticketId ?? '');
   const propertyId = String(data?.propertyId ?? '');
+  // Cards that carry their own route (meeting countdown → that booking).
+  if (id === 'link' && data?.link) {
+    router.push(String(data.link) as any);
+    return;
+  }
   switch (id) {
     case 'sla':
       router.push({ pathname: '/sla-warning', params: { ticketId, propertyId, due: String(data?.due ?? ''), title: String(data?.title ?? '') } } as any);

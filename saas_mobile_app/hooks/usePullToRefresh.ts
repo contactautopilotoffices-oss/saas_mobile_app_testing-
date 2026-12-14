@@ -1,5 +1,6 @@
 import { useCallback, useRef, useState } from 'react';
 import { useTheme } from '@/context';
+import { showNetworkPill } from '@/components/shared/NetworkPill';
 
 export interface PullToRefreshResult {
   refreshing: boolean;
@@ -37,6 +38,8 @@ export function usePullToRefresh(
     void (async () => {
       try {
         await refresh();
+        // Owner 2026-12-14 (loading animations): say the refresh finished.
+        showNetworkPill('updated');
       } catch {
         // Swallowed on purpose: the query itself owns error reporting, and the
         // spinner must come down either way.

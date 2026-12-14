@@ -16,6 +16,8 @@ import { friendlyError } from '@/lib/errors';
 import PressableScale from './PressableScale';
 import Skeleton, { useSkeletonColors } from './Skeleton';
 import { haptics } from '@/lib/haptics';
+import Animated, { FadeInDown } from 'react-native-reanimated';
+import { Float } from './motion';
 
 type IconProp = keyof typeof Ionicons.glyphMap | React.ReactNode;
 
@@ -115,12 +117,15 @@ export function EmptyState({
   const handlePrimary = onAction || onEmptyAction;
 
   return (
-    <View style={[styles.wrap, compact && styles.compact, style]} accessibilityRole="summary">
-      {renderIcon(
-        icon || 'cube-outline',
-        colors.textTertiary,
-        isDark ? 'rgba(255,255,255,0.06)' : 'rgba(15,23,42,0.05)'
-      )}
+    // Owner 2026-12-14 (loading animations): fades up in, and the icon drifts gently.
+    <Animated.View entering={FadeInDown.duration(320)} style={[styles.wrap, compact && styles.compact, style]} accessibilityRole="summary">
+      <Float>
+        {renderIcon(
+          icon || 'cube-outline',
+          colors.textTertiary,
+          isDark ? 'rgba(255,255,255,0.06)' : 'rgba(15,23,42,0.05)'
+        )}
+      </Float>
       <Text style={[styles.title, { color: colors.textPrimary }]}>{title}</Text>
       {textMessage ? <Text style={[styles.message, { color: colors.textSecondary }]}>{textMessage}</Text> : null}
 
@@ -140,7 +145,7 @@ export function EmptyState({
           )}
         </View>
       )}
-    </View>
+    </Animated.View>
   );
 }
 

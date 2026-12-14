@@ -243,6 +243,15 @@ function ProviderButton({ label, logo, onPress, busy, disabled, theme, isDark }:
 }
 
 // ─── Main Component ──────────────────────────────────────────────────────────
+
+/** Owner 2026-12-14: no "Select a Property" screen after sign-in. Open the property used last (still held)
+ *  or the first one; the header's property switch changes it later. */
+function pickStartProperty(ids: string[]): string {
+  // eslint-disable-next-line @typescript-eslint/no-var-requires
+  const saved = require('@/stores/dashboardStore').useDashboardStore.getState().selectedPropertyId as string | null;
+  return saved && ids.includes(saved) ? saved : ids[0];
+}
+
 export default function LoginScreen() {
   // Follows the in-app theme choice (Settings → Appearance), not the phone setting.
   const { theme: colorScheme } = useTheme();
@@ -388,11 +397,7 @@ export default function LoginScreen() {
 
 
       if (orgProps && orgProps.length > 0) {
-        const propsParam = encodeURIComponent(JSON.stringify(orgProps.map((p) => ({
-          id: p.id,
-          role: best.role
-        }))));
-        router.replace(`/(auth)/property-selection?properties=${propsParam}`);
+        router.replace(`/property/${pickStartProperty(orgProps.map((p) => p.id))}` as any);
         return;
       } else {
         router.replace('/property-selection');
@@ -431,12 +436,7 @@ export default function LoginScreen() {
     }
 
 
-    router.replace({
-      pathname: '/property-selection',
-      params: {
-        properties: JSON.stringify(activePropMemberships.map((m) => ({ id: m.property_id, role: m.role }))),
-      },
-    });
+    router.replace(`/property/${pickStartProperty(activePropMemberships.map((m) => m.property_id))}` as any);
   };
 
   // ─── Handle Zoho Sign In ──────────────────────────────────────────────────

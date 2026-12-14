@@ -15,13 +15,17 @@
  *  - tap the photo to see it full screen (web RoomCard showPhoto); all amenities are listed.
  */
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { View, Text, Pressable, StyleSheet, ScrollView, Modal, StatusBar, ActivityIndicator, TextInput, Platform } from 'react-native';
+import { View, Text, Pressable, StyleSheet, ScrollView, Modal, StatusBar, ActivityIndicator, TextInput, Platform, RefreshControl } from 'react-native';
+import { usePullToRefresh } from '@/hooks/usePullToRefresh';
+import { OpsSkeleton } from '@/components/ops/States';
+import Animated, { FadeIn, FadeInDown, ZoomIn, useAnimatedStyle, useSharedValue, withRepeat, withTiming, Easing } from 'react-native-reanimated';
+import { router } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { LinearGradient } from 'expo-linear-gradient';
 import { Image } from 'expo-image';
 import { useQueryClient } from '@tanstack/react-query';
 import DateTimePicker, { DateTimePickerEvent } from '@react-native-community/datetimepicker';
-import { ChevronLeft, Check, ChevronDown, Clock, X, Maximize2 } from 'lucide-react-native';
+import { ChevronLeft, Check, ChevronDown, Clock, X, Maximize2, CalendarCheck, ArrowRight } from 'lucide-react-native';
 import {
   createMeetingRoomBooking,
   getMeetingRoomBookingsByDate,
@@ -33,13 +37,15 @@ import {
 import { useServerQuery } from '@/hooks/useServerQuery';
 import { useAuth } from '@/hooks/useAuth';
 import { queryKeys } from '@/utils/queryKeys';
-import { toast } from '@/lib/toast';
 import * as haptics from '@/lib/haptics';
+import { sounds } from '@/lib/sounds';
+import { refreshDashboardAfterBooking } from '@/lib/meetingLive';
+import { track } from '@/lib/analytics';
 import { AppToast } from '@/components/ui/AppToast';
 import { OpsSheet } from '@/components/ops/Sheets';
 import { EmptyState, Segmented } from '@/components/ops/primitives';
 import { OC, OF, shadowCard } from '@/components/ops/theme';
-import { CalendarClock } from 'lucide-react-native';
+import { CalendarClock, BellRing } from 'lucide-react-native';
 import { RoomArt } from './RoomArt';
 import {
   slotAvailability,
@@ -125,6 +131,7 @@ export function RoomDetail({
   canViewAll,
   todayLabel,
   onBooked,
+  onRefresh: onRefreshParent,
 }: {
   room: MeetingRoom | null;
   visible: boolean;
@@ -135,6 +142,8 @@ export function RoomDetail({
   canViewAll?: boolean;
   todayLabel: string;
   onBooked?: () => void;
+  /** Reloads what the parent owns (time slots, room list, credits) on pull-to-refresh. */
+  onRefresh?: () => unknown | Promise<unknown>;
 }) {
   const insets = useSafeAreaInsets();
   const queryClient = useQueryClient();
@@ -145,6 +154,7 @@ export function RoomDetail({
   const todayX = useRef(0);
   const [mode, setMode] = useState<Mode>(slots.length ? 'slots' : 'custom');
   const [slotPick, setSlotPick] = useState<Pick | null>(null);
+  const [gridW, setGridW] = useState(0);
   const [cStart, setCStart] = useState(9 * 60);
   const [cEnd, setCEnd] = useState(10 * 60);
   const [confirmOpen, setConfirmOpen] = useState(false);
@@ -167,6 +177,10 @@ export function RoomDetail({
   // Opens on Slots (web "Quick Picks" first); with no admin slots custom time is the only way to book
   // (web: "No predefined slots available. Use Custom Time."). Re-checked on open: this stays mounted while closed,
   // so the slot list may only have loaded after the first render.
+  useEffect(() => {
+    if (visible && room) track('room_opened');
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [visible, room?.id]);
   useEffect(() => {
     if (visible) setMode(slots.length ? 'slots' : 'custom');
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -194,6 +208,10 @@ export function RoomDetail({
     },
     { enabled: visible && !!propertyId && !!room, staleTime: 15 * 1000, refetchInterval: visible ? 15 * 1000 : false },
   );
+  // Owner 2026-12-14: "on booking page I am not able to refresh". Pull down reloads bookings, slots and credits.
+  const pull = usePullToRefresh(async () => {
+    await Promise.all([avail.refetch(), onRefreshParent?.()]);
+  });
   const roomBookings = useMemo(
     () =>
       ((avail.data as any)?.bookings ?? [])
@@ -269,7 +287,17 @@ export function RoomDetail({
     setError('');
     setNotice('');
   };
+  const [booked, setBooked] = useState<{ id?: string; room: string; day: string; range: string; hours: number; left: number | null } | null>(null);
+  const finish = (openBooking?: boolean) => {
+    const id = booked?.id;
+    setBooked(null);
+    resetForm();
+    setDayIndex(PAST_DAYS);
+    onClose();
+    if (openBooking && id) router.push(`/property/${propertyId}/rooms?tab=bookings&bookingId=${id}` as any);
+  };
   const close = () => {
+    if (booked) return finish();
     if (booking) return;
     setConfirmOpen(false);
     setPhotoOpen(false);
@@ -287,6 +315,7 @@ export function RoomDetail({
   const book = async () => {
     if (!room || !pick || booking || pickClash) return;
     setBooking(true);
+    sounds.tap();
     setError('');
     try {
       const res = await createMeetingRoomBooking({
@@ -300,18 +329,28 @@ export function RoomDetail({
         companyId: canViewAll && companyId ? companyId : undefined,
       });
       if (res.error) {
+        track('booking_failed', { mode });
         setError(cleanBookingError(res.error));
         return;
       }
       haptics.success();
+      sounds.success();
+      track('booking_confirmed', { hours, mode, days_ahead: dayIndex - PAST_DAYS, notes: !!notes.trim(), guest: !!guestEmail.trim() });
       await queryClient.invalidateQueries({ queryKey: availabilityKey(propertyId, dateStr) });
       onBooked?.();
-      toast.success('Booking confirmed', `${room.name}, ${dayWord}, ${range}`);
+      refreshDashboardAfterBooking();
+      // Same as a raised ticket: a full success screen with what was booked, not just a toast.
       setConfirmOpen(false);
-      resetForm();
-      setDayIndex(PAST_DAYS);
-      onClose();
+      setBooked({
+        id: (res as any).booking?.id,
+        room: room.name,
+        day: dayWord,
+        range,
+        hours,
+        left: remaining != null ? Math.max(0, remaining - hours) : null,
+      });
     } catch (e: any) {
+      track('booking_failed', { mode, network: true });
       setError(e?.message || 'Could not book this room.');
     } finally {
       setBooking(false);
@@ -335,7 +374,12 @@ export function RoomDetail({
     <Modal visible={visible} animationType="slide" onRequestClose={close} statusBarTranslucent>
       <StatusBar barStyle="light-content" />
       <View style={{ flex: 1, backgroundColor: OC.bg }}>
-        <ScrollView contentContainerStyle={{ paddingBottom: insets.bottom + 120 }} showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled">
+        <ScrollView
+          contentContainerStyle={{ paddingBottom: insets.bottom + 120 }}
+          showsVerticalScrollIndicator={false}
+          keyboardShouldPersistTaps="handled"
+          refreshControl={<RefreshControl refreshing={pull.refreshing} onRefresh={pull.onRefresh} tintColor="#fff" colors={[OC.primary]} progressViewOffset={insets.top + 8} />}
+        >
           <Pressable
             style={st.hero}
             onPress={() => room.photo_url && setPhotoOpen(true)}
@@ -446,12 +490,14 @@ export function RoomDetail({
             ) : null}
 
             {loadingDay ? (
-              <View style={{ paddingVertical: 40, alignItems: 'center' }}>
-                <ActivityIndicator color={OC.primary} />
-              </View>
+              <OpsSkeleton variant="slots" count={8} />
             ) : isPastDay ? null : mode === 'slots' ? (
-              <View style={st.grid}>
+              <View style={st.grid} onLayout={(e) => setGridW(e.nativeEvent.layout.width)}>
                 {states.map(([sl, a]) => {
+                  const tileW = gridW ? Math.floor((gridW - 8 * 3) / 4) : undefined;
+                  // Slots are shared by all rooms; a slot that isn't one hour (e.g. 10:30 AM to 6:30 PM) shows its end,
+                  // so two slots starting at 11:00 can be told apart.
+                  const odd = toMins(sl.end_time) - toMins(sl.start_time) !== 60;
                   const passed = a.type === 'PAST';
                   const disabled = a.type === 'BOOKED' || passed;
                   const on = slotPick?.slotId === sl.id;
@@ -461,11 +507,12 @@ export function RoomDetail({
                     return (
                       <View
                         key={sl.id}
-                        style={[st.slot, st.slotPassed]}
+                        style={[st.slot, tileW ? { width: tileW } : null, st.slotPassed]}
                         accessibilityLabel={`${time12(sl.start_time)}, time has passed`}
                         accessible
                       >
                         <Text style={st.slotPassedText}>{time12(sl.start_time, false)}</Text>
+                        {odd ? <Text style={st.slotPassedText}>–{time12(sl.end_time, false)}</Text> : null}
                       </View>
                     );
                   }
@@ -479,7 +526,7 @@ export function RoomDetail({
                         setNotice('');
                         setSlotPick(on ? null : { slotId: sl.id, start: a.start, end: a.end, partial });
                       }}
-                      style={[st.slot, disabled && st.slotOff, on && st.slotOn]}
+                      style={[st.slot, tileW ? { width: tileW } : null, odd && { height: 70 }, disabled && st.slotOff, on && st.slotOn]}
                       accessibilityRole="button"
                       accessibilityState={{ selected: on, disabled }}
                       accessibilityLabel={`${time12(sl.start_time)} to ${time12(sl.end_time)}${disabled ? ', unavailable' : partial ? ', partly free' : ''}`}
@@ -492,9 +539,11 @@ export function RoomDetail({
                             : `till ${time12(a.end, false)}`
                           : a.type === 'BOOKED'
                             ? 'booked'
-                            : toMins(sl.start_time) >= 720
-                              ? 'PM'
-                              : 'AM'}
+                            : odd
+                              ? `till ${time12(sl.end_time)}`
+                              : toMins(sl.start_time) >= 720
+                                ? 'PM'
+                                : 'AM'}
                       </Text>
                       {partial && !on ? <View style={st.partialDot} /> : null}
                     </Pressable>
@@ -594,35 +643,95 @@ export function RoomDetail({
           </View>
         </ScrollView>
 
-        <View style={[st.bar, { paddingBottom: insets.bottom + 12 }]}>
-          <Pressable
-            onPress={() => {
-              setError('');
-              avail.refetch();
-              setConfirmOpen(true);
-            }}
-            disabled={!pick || short}
-            style={[st.barBtn, (!pick || short) && { opacity: 0.45 }]}
-            accessibilityRole="button"
-          >
-            <Text style={st.barText} numberOfLines={1}>
-              {isPastDay
-                ? 'Past days can\'t be booked'
-                : pick
-                  ? `Book ${range}${credit ? ` · ${hoursLabel(hours)} credit` : ''}`
-                  : mode === 'custom'
-                    ? 'Pick a free time'
-                    : 'Pick a time'}
-            </Text>
-          </Pressable>
+        {/* Owner 2026-12-14: floating button (no white bar). Light pill until a time is picked, then a solid "Book" pill. */}
+        <View style={[st.bar, { paddingBottom: insets.bottom + 14 }]} pointerEvents="box-none">
+          <Animated.View key={pick && !short && !isPastDay ? 'ready' : 'idle'} entering={FadeInDown.springify().damping(18)}>
+            <Pressable
+              onPress={() => {
+                haptics.tap();
+                setError('');
+                avail.refetch();
+                setConfirmOpen(true);
+              }}
+              disabled={!pick || short || isPastDay}
+              style={({ pressed }) => [
+                st.fab,
+                pick && !short && !isPastDay ? st.fabReady : st.fabIdle,
+                pressed && { transform: [{ scale: 0.97 }] },
+              ]}
+              accessibilityRole="button"
+              accessibilityState={{ disabled: !pick || short || isPastDay }}
+            >
+              {pick && !short && !isPastDay ? (
+                <>
+                  <View style={st.fabIcon}>
+                    <CalendarCheck size={18} color={OC.navy} />
+                  </View>
+                  <View style={{ flex: 1 }}>
+                    <Text style={st.fabText} numberOfLines={1}>Book {range}</Text>
+                    <Text style={st.fabSub} numberOfLines={1}>
+                      {dayWord}{credit ? ` · uses ${hoursLabel(hours)} credit` : ''}
+                    </Text>
+                  </View>
+                  <ArrowRight size={20} color="#fff" />
+                </>
+              ) : (
+                <>
+                  <Clock size={18} color={OC.textMuted} />
+                  <Text style={st.fabIdleText} numberOfLines={1}>
+                    {isPastDay
+                      ? "Past days can't be booked"
+                      : short
+                        ? 'Not enough credits for this time'
+                        : mode === 'custom'
+                          ? 'Pick a free start and end time'
+                          : 'Pick a time slot to book'}
+                  </Text>
+                </>
+              )}
+            </Pressable>
+          </Animated.View>
         </View>
 
         <OpsSheet visible={confirmOpen} onClose={() => !booking && setConfirmOpen(false)} title="Confirm booking" maxHeight="88%">
           <ScrollView keyboardShouldPersistTaps="handled" style={{ flexGrow: 0 }}>
-            <Text style={st.sheetSub}>
-              {room.name} · {dayWord} · {range}
-              {pick ? ` · ${hoursLabel(hours)}` : ''}
-            </Text>
+            {/* Owner 2026-12-14: clearer confirm screen. Room with photo, then date and time as tiles, then credits. */}
+            <View style={st.sumCard}>
+              <View style={st.sumTop}>
+                {room.photo_url ? (
+                  <Image source={{ uri: room.photo_url }} style={st.sumThumb} contentFit="cover" cachePolicy="memory-disk" />
+                ) : (
+                  <View style={[st.sumThumb, { alignItems: 'center', justifyContent: 'center' }]}>
+                    <CalendarCheck size={22} color="#fff" />
+                  </View>
+                )}
+                <View style={{ flex: 1 }}>
+                  <Text style={st.sumRoom} numberOfLines={1}>{room.name}</Text>
+                  <Text style={st.sumMeta} numberOfLines={1}>{room.capacity} seats{room.location ? ` · ${room.location}` : ''}</Text>
+                </View>
+              </View>
+              <View style={st.sumTiles}>
+                <View style={st.sumTile}>
+                  <Text style={st.sumTileLabel}>DATE</Text>
+                  <Text style={st.sumTileValue} numberOfLines={1}>
+                    {date.toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' })}
+                  </Text>
+                  <Text style={st.sumTileSub}>{dayWord}</Text>
+                </View>
+                <View style={st.sumTile}>
+                  <Text style={st.sumTileLabel}>TIME</Text>
+                  <Text style={st.sumTileValue} numberOfLines={1} adjustsFontSizeToFit>{range}</Text>
+                  <Text style={st.sumTileSub}>{pick ? hoursLabel(hours) : ''}</Text>
+                </View>
+              </View>
+              {credit ? (
+                <View style={st.sumCreditRow}>
+                  <Text style={st.sumCredit}>Uses {hoursLabel(hours)} credit</Text>
+                  <Text style={st.sumCreditLeft}>{hoursLabel(Math.max(0, (remaining ?? 0) - hours))} left after</Text>
+                </View>
+              ) : null}
+            </View>
+            <Text style={st.formTitle}>Add details (optional)</Text>
             <View style={st.form}>
               {canViewAll && companies.length > 0 ? (
                 <View style={st.field}>
@@ -655,11 +764,11 @@ export function RoomDetail({
                 </View>
               ) : null}
               <View style={st.field}>
-                <Text style={st.fieldLabel}>Guest email (optional)</Text>
+                <Text style={st.fieldLabel}>Guest email</Text>
                 <TextInput
                   value={guestEmail}
                   onChangeText={setGuestEmail}
-                  placeholder="We'll email them the booking details"
+                  placeholder="guest@company.com · we'll email them"
                   placeholderTextColor={OC.textSoft}
                   keyboardType="email-address"
                   autoCapitalize="none"
@@ -668,8 +777,8 @@ export function RoomDetail({
                 />
               </View>
               <View style={[st.field, { borderBottomWidth: 0 }]}>
-                <Text style={st.fieldLabel}>Notes (optional)</Text>
-                <TextInput value={notes} onChangeText={setNotes} placeholder="Agenda, setup needs" placeholderTextColor={OC.textSoft} multiline maxLength={200} style={st.input} />
+                <Text style={st.fieldLabel}>Notes</Text>
+                <TextInput value={notes} onChangeText={setNotes} placeholder="Agenda, setup needs, tea/coffee…" placeholderTextColor={OC.textSoft} multiline maxLength={200} style={st.input} />
               </View>
             </View>
             {pickClash ? (
@@ -680,11 +789,19 @@ export function RoomDetail({
             <Pressable
               onPress={book}
               disabled={booking || !pick || pickClash}
-              style={[st.barBtn, { marginTop: 16 }, (booking || !pick || pickClash) && { opacity: 0.6 }]}
+              style={({ pressed }) => [st.confirmBtn, (booking || !pick || pickClash) && { opacity: 0.6 }, pressed && { transform: [{ scale: 0.98 }] }]}
               accessibilityRole="button"
             >
-              {booking ? <ActivityIndicator color="#fff" /> : <Text style={st.barText}>Book room</Text>}
+              {booking ? (
+                <BookingProgress />
+              ) : (
+                <>
+                  <Check size={20} color="#fff" />
+                  <Text style={st.barText}>Confirm booking</Text>
+                </>
+              )}
             </Pressable>
+            <Text style={st.confirmNote}>You can cancel it later from My bookings.</Text>
           </ScrollView>
         </OpsSheet>
 
@@ -699,11 +816,108 @@ export function RoomDetail({
             </Text>
           </Pressable>
         </Modal>
+        {booked ? <BookedScreen b={booked} top={insets.top} bottom={insets.bottom} onDone={() => setTimeout(() => finish(), 160)} onView={() => setTimeout(() => finish(true), 160)} /> : null}
       </View>
       <AppToast />
     </Modal>
   );
 }
+
+const fmtH = (h: number) => {
+  const m = Math.round(h * 60);
+  return m % 60 ? `${Math.floor(m / 60) ? `${Math.floor(m / 60)}h ` : ''}${m % 60}m` : `${m / 60}h`;
+};
+
+/** While the booking is being saved: spinner, words, and a light sweeping across the button. */
+function BookingProgress() {
+  const x = useSharedValue(-1);
+  useEffect(() => {
+    x.value = withRepeat(withTiming(1, { duration: 1100, easing: Easing.inOut(Easing.quad) }), -1, false);
+  }, [x]);
+  const sweep = useAnimatedStyle(() => ({ transform: [{ translateX: x.value * 220 }] }));
+  return (
+    <View style={bk.prog}>
+      <Animated.View pointerEvents="none" style={[bk.sweep, sweep]} />
+      <ActivityIndicator color="#fff" size="small" />
+      <Text style={st.barText}>Booking your room…</Text>
+    </View>
+  );
+}
+
+/** Booking done: same shape as "Request submitted" for tickets (rings + tick, summary card, two buttons). */
+function BookedScreen({ b, top, bottom, onDone, onView }: { b: { id?: string; room: string; day: string; range: string; hours: number; left: number | null }; top: number; bottom: number; onDone: () => void; onView: () => void }) {
+  return (
+    <Animated.View entering={FadeIn.duration(200)} style={[StyleSheet.absoluteFill, { backgroundColor: OC.bg }]}>
+      <ScrollView contentContainerStyle={[bk.wrap, { paddingTop: top + 48, paddingBottom: bottom + 20 }]} showsVerticalScrollIndicator={false}>
+        <Animated.View entering={ZoomIn.springify().damping(12)} style={bk.ring1}>
+          <View style={bk.ring2}>
+            <View style={bk.dot}>
+              <Check size={40} color="#fff" strokeWidth={3} />
+            </View>
+          </View>
+        </Animated.View>
+        <Animated.Text entering={FadeInDown.delay(150)} style={bk.title}>Room booked!</Animated.Text>
+        <Animated.Text entering={FadeInDown.delay(200)} style={bk.sub}>Your booking is confirmed</Animated.Text>
+        <Animated.View entering={FadeInDown.delay(260)} style={bk.card}>
+          <Text style={bk.cardLabel}>ROOM</Text>
+          <Text style={bk.room}>{b.room}</Text>
+          <View style={bk.cells}>
+            <View style={bk.cell}>
+              <Text style={bk.cellLabel}>Date</Text>
+              <Text style={bk.cellValue}>{b.day}</Text>
+            </View>
+            <View style={[bk.cell, { flex: 1.6 }]}>
+              <Text style={bk.cellLabel}>Time</Text>
+              <Text style={bk.cellValue} numberOfLines={1}>{b.range}</Text>
+            </View>
+          </View>
+          <View style={bk.credit}>
+            <Text style={bk.creditText}>{fmtH(b.hours)} used{b.left != null ? ` · ${fmtH(b.left)} credits left` : ''}</Text>
+          </View>
+        </Animated.View>
+        <Animated.View entering={FadeInDown.delay(320)} style={bk.remind}>
+          <BellRing size={16} color={OC.secondaryDark} />
+          <Text style={bk.remindText}>We'll show a countdown 30 min before it starts.</Text>
+        </Animated.View>
+        <View style={{ flex: 1, minHeight: 24 }} />
+        <View style={bk.btns}>
+          <Pressable onPress={onView} style={({ pressed }) => [bk.btn, bk.btnGhost, pressed && { opacity: 0.8 }]} accessibilityRole="button">
+            <Text style={[bk.btnText, { color: OC.text }]}>View booking</Text>
+          </Pressable>
+          <Pressable onPress={onDone} style={({ pressed }) => [bk.btn, pressed && { opacity: 0.85 }]} accessibilityRole="button">
+            <Text style={bk.btnText}>Done</Text>
+          </Pressable>
+        </View>
+      </ScrollView>
+    </Animated.View>
+  );
+}
+
+const bk = StyleSheet.create({
+  prog: { flex: 1, alignSelf: 'stretch', flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 10, overflow: 'hidden', borderRadius: 999 },
+  sweep: { position: 'absolute', top: 0, bottom: 0, width: 90, backgroundColor: 'rgba(255,255,255,0.14)', borderRadius: 999 },
+  wrap: { flexGrow: 1, alignItems: 'center', paddingHorizontal: 20 },
+  ring1: { width: 200, height: 200, borderRadius: 100, backgroundColor: '#F5EEE4', alignItems: 'center', justifyContent: 'center' },
+  ring2: { width: 158, height: 158, borderRadius: 79, backgroundColor: '#E9DCC6', alignItems: 'center', justifyContent: 'center' },
+  dot: { width: 106, height: 106, borderRadius: 53, backgroundColor: OC.secondary, alignItems: 'center', justifyContent: 'center' },
+  title: { fontFamily: OF.display, fontSize: 26, color: OC.text, marginTop: 26 },
+  sub: { fontFamily: OF.body, fontSize: 14, color: OC.textMuted, marginTop: 6, textAlign: 'center' },
+  card: { alignSelf: 'stretch', borderRadius: 24, padding: 20, marginTop: 26, backgroundColor: OC.navy },
+  cardLabel: { fontFamily: OF.body, fontSize: 11, letterSpacing: 1, color: OC.secondaryLight },
+  room: { fontFamily: OF.display, fontSize: 24, color: '#fff', marginTop: 4 },
+  cells: { flexDirection: 'row', gap: 10, marginTop: 16 },
+  cell: { flex: 1, borderRadius: 14, padding: 10, backgroundColor: 'rgba(255,255,255,0.08)' },
+  cellLabel: { fontFamily: OF.body, fontSize: 12, color: 'rgba(255,255,255,0.6)' },
+  cellValue: { fontFamily: OF.display, fontSize: 15, color: '#fff', marginTop: 2 },
+  credit: { marginTop: 12, borderTopWidth: 1, borderTopColor: 'rgba(196,164,121,0.3)', paddingTop: 10 },
+  creditText: { fontFamily: OF.body, fontSize: 13, color: OC.secondaryLight },
+  remind: { flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 16, backgroundColor: '#F5EEE4', borderRadius: 14, paddingHorizontal: 14, paddingVertical: 10, alignSelf: 'stretch' },
+  remindText: { flex: 1, fontFamily: OF.body, fontSize: 13, color: OC.secondaryDark },
+  btns: { flexDirection: 'row', gap: 12, alignSelf: 'stretch' },
+  btn: { flex: 1, minHeight: 56, borderRadius: 18, backgroundColor: OC.navy, alignItems: 'center', justifyContent: 'center' },
+  btnGhost: { backgroundColor: '#fff', borderWidth: 1, borderColor: OC.border },
+  btnText: { fontFamily: OF.display, fontSize: 15, color: '#fff' },
+});
 
 const st = StyleSheet.create({
   hero: { height: 330, paddingHorizontal: 20, paddingBottom: 20, overflow: 'hidden', backgroundColor: '#2B3742' },
@@ -714,7 +928,7 @@ const st = StyleSheet.create({
   meta: { fontFamily: OF.body, fontSize: 14, color: 'rgba(255,255,255,0.82)', marginTop: 4 },
   amenity: { paddingHorizontal: 12, paddingVertical: 6, borderRadius: 999, backgroundColor: '#fff', borderWidth: 1, borderColor: OC.border },
   amenityText: { fontFamily: OF.body, fontSize: 13, color: OC.textMuted },
-  day: { height: 40, paddingHorizontal: 16, borderRadius: 999, backgroundColor: '#fff', borderWidth: 1, borderColor: OC.border, justifyContent: 'center' },
+  day: { minHeight: 40, paddingHorizontal: 16, borderRadius: 999, backgroundColor: '#fff', borderWidth: 1, borderColor: OC.border, justifyContent: 'center' },
   dayOn: { backgroundColor: OC.navy, borderColor: OC.navy },
   dayPast: { backgroundColor: '#F3F6F7', borderStyle: 'dashed' },
   pastBanner: { flexDirection: 'row', alignItems: 'center', gap: 10, backgroundColor: '#fff', borderRadius: 16, padding: 14, borderWidth: 1, borderColor: OC.border },
@@ -723,7 +937,7 @@ const st = StyleSheet.create({
   sectionRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
   section: { fontFamily: OF.display, fontSize: 13, letterSpacing: 1.4, color: OC.textSoft, marginBottom: 12, marginLeft: 4 },
   grid: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
-  slot: { width: '23.5%', height: 58, borderRadius: 16, backgroundColor: '#fff', alignItems: 'center', justifyContent: 'center', ...shadowCard },
+  slot: { width: '23.5%', minHeight: 58, borderRadius: 16, backgroundColor: '#fff', alignItems: 'center', justifyContent: 'center', ...shadowCard },
   slotOff: { backgroundColor: '#EEF1F3', shadowOpacity: 0, elevation: 0 },
   slotPassed: { backgroundColor: 'transparent', shadowOpacity: 0, elevation: 0, borderWidth: 1, borderStyle: 'dashed', borderColor: '#D5DEE3' },
   slotPassedText: { fontFamily: OF.body, fontSize: 13, color: '#C4CED5' },
@@ -733,10 +947,10 @@ const st = StyleSheet.create({
   slotAmPm: { fontFamily: OF.body, fontSize: 11, color: OC.textSoft, marginTop: 1 },
   partialDot: { position: 'absolute', top: 8, right: 8, width: 7, height: 7, borderRadius: 4, backgroundColor: OC.warning },
   customCard: { backgroundColor: '#fff', borderRadius: 22, padding: 16, ...shadowCard },
-  timeBtn: { flexDirection: 'row', alignItems: 'center', gap: 8, height: 50, borderRadius: 14, backgroundColor: '#F4F7F8', paddingHorizontal: 14 },
+  timeBtn: { flexDirection: 'row', alignItems: 'center', gap: 8, minHeight: 50, borderRadius: 14, backgroundColor: '#F4F7F8', paddingHorizontal: 14 },
   timeText: { fontFamily: OF.display, fontSize: 17, color: OC.text },
   durRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
-  dur: { height: 38, paddingHorizontal: 14, borderRadius: 999, backgroundColor: '#F4F7F8', justifyContent: 'center' },
+  dur: { minHeight: 38, paddingHorizontal: 14, borderRadius: 999, backgroundColor: '#F4F7F8', justifyContent: 'center' },
   durOn: { backgroundColor: OC.navy },
   durText: { fontFamily: OF.display, fontSize: 14, color: OC.text },
   customErr: { fontFamily: OF.body, fontSize: 13, color: OC.errorText, marginTop: 14 },
@@ -751,15 +965,38 @@ const st = StyleSheet.create({
   bookedSub: { fontFamily: OF.body, fontSize: 12, color: OC.textSoft, marginTop: 2 },
   bookedNone: { fontFamily: OF.body, fontSize: 13, color: OC.textMuted, marginTop: 6 },
   hint: { fontFamily: OF.body, fontSize: 13, color: OC.textMuted, marginTop: 14, marginHorizontal: 4 },
-  bar: { position: 'absolute', left: 0, right: 0, bottom: 0, paddingHorizontal: 16, paddingTop: 12, backgroundColor: '#fff', borderTopWidth: 1, borderTopColor: OC.hairline },
-  barBtn: { height: 56, borderRadius: 18, backgroundColor: OC.navy, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 16 },
+  bar: { position: 'absolute', left: 0, right: 0, bottom: 0, paddingHorizontal: 18 },
+  fab: { minHeight: 60, borderRadius: 999, flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 18, paddingVertical: 10 },
+  fabReady: { backgroundColor: OC.navy, shadowColor: '#0B1B20', shadowOpacity: 0.28, shadowRadius: 18, shadowOffset: { width: 0, height: 10 }, elevation: 12, paddingLeft: 10 },
+  fabIdle: { backgroundColor: '#fff', justifyContent: 'center', borderWidth: 1, borderColor: OC.hairline, shadowColor: '#0B1B20', shadowOpacity: 0.12, shadowRadius: 14, shadowOffset: { width: 0, height: 6 }, elevation: 6 },
+  fabIcon: { width: 40, height: 40, borderRadius: 20, backgroundColor: '#fff', alignItems: 'center', justifyContent: 'center' },
+  fabText: { fontFamily: OF.display, fontSize: 16, color: '#fff' },
+  fabSub: { fontFamily: OF.body, fontSize: 12, color: 'rgba(255,255,255,0.72)', marginTop: 1 },
+  fabIdleText: { fontFamily: OF.display, fontSize: 15, color: OC.textMuted },
+  barBtn: { minHeight: 56, borderRadius: 18, backgroundColor: OC.navy, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 16 },
   barText: { fontFamily: OF.display, fontSize: 16, color: '#fff' },
-  sheetSub: { fontFamily: OF.body, fontSize: 14, color: OC.textMuted, marginTop: -8, marginBottom: 14 },
+  sheetSub: { fontFamily: OF.body, fontSize: 14, color: OC.textMuted, marginBottom: 14 },
+  sumCard: { backgroundColor: OC.navy, borderRadius: 22, padding: 14, gap: 12, marginBottom: 18 },
+  sumTop: { flexDirection: 'row', alignItems: 'center', gap: 12 },
+  sumThumb: { width: 52, height: 52, borderRadius: 14, backgroundColor: 'rgba(255,255,255,0.14)' },
+  sumRoom: { fontFamily: OF.display, fontSize: 18, color: '#fff' },
+  sumMeta: { fontFamily: OF.body, fontSize: 12, color: 'rgba(255,255,255,0.7)', marginTop: 2 },
+  sumTiles: { flexDirection: 'row', gap: 10 },
+  sumTile: { flex: 1, backgroundColor: 'rgba(255,255,255,0.1)', borderRadius: 16, paddingVertical: 10, paddingHorizontal: 12 },
+  sumTileLabel: { fontFamily: OF.display, fontSize: 10, letterSpacing: 1.2, color: 'rgba(255,255,255,0.6)' },
+  sumTileValue: { fontFamily: OF.display, fontSize: 16, color: '#fff', marginTop: 4 },
+  sumTileSub: { fontFamily: OF.body, fontSize: 12, color: 'rgba(255,255,255,0.7)', marginTop: 1 },
+  sumCreditRow: { flexDirection: 'row', justifyContent: 'space-between', borderTopWidth: 1, borderTopColor: 'rgba(255,255,255,0.14)', paddingTop: 10 },
+  sumCreditLeft: { fontFamily: OF.display, fontSize: 13, color: '#fff' },
+  formTitle: { fontFamily: OF.display, fontSize: 12, letterSpacing: 1, color: OC.textMuted, textTransform: 'uppercase', marginBottom: 8, marginLeft: 4 },
+  confirmBtn: { minHeight: 56, borderRadius: 999, backgroundColor: OC.navy, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, marginTop: 18, shadowColor: '#0B1B20', shadowOpacity: 0.22, shadowRadius: 14, shadowOffset: { width: 0, height: 8 }, elevation: 8 },
+  confirmNote: { fontFamily: OF.body, fontSize: 12, color: OC.textSoft, textAlign: 'center', marginTop: 10, marginBottom: 4 },
+  sumCredit: { fontFamily: OF.body, fontSize: 13, color: 'rgba(255,255,255,0.75)' },
   form: { backgroundColor: '#F4F7F8', borderRadius: 22, paddingHorizontal: 16 },
   field: { paddingVertical: 12, borderBottomWidth: 1, borderBottomColor: OC.border },
-  fieldLabel: { fontFamily: OF.bodyRegular, fontSize: 13, color: OC.textMuted, marginBottom: 6 },
+  fieldLabel: { fontFamily: OF.display, fontSize: 13, color: OC.text, marginBottom: 4 },
   fieldValue: { fontFamily: OF.displayMedium, fontSize: 16, color: OC.text },
-  input: { fontFamily: OF.displayMedium, fontSize: 16, color: OC.text, paddingVertical: 2 },
+  input: { fontFamily: OF.body, fontSize: 15, color: OC.text, paddingVertical: 2 },
   companyBtn: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   companyRow: { flexDirection: 'row', alignItems: 'center', paddingVertical: 10, gap: 8 },
   companyText: { flex: 1, fontFamily: OF.body, fontSize: 15, color: OC.text },

@@ -257,7 +257,19 @@ export async function POST(request: NextRequest) {
     .filter(Boolean)
     .filter((s, i, all) => all.indexOf(s) === i)
     .join("\n");
-  const resolution = await resolveClassification(ticketText, { propertyId, organizationId });
+  // Web ae2d0123 (2026-12): the default escalation hierarchy is looked up alongside the sorting and saved on insert.
+  const [resolution, hierarchyRes] = await Promise.all([
+    resolveClassification(ticketText, { propertyId, organizationId }),
+    admin
+      .from("escalation_hierarchies")
+      .select("id, property_id")
+      .eq("organization_id", organizationId)
+      .eq("is_default", true)
+      .eq("is_active", true)
+      .or(`property_id.eq.${propertyId},property_id.is.null`),
+  ]);
+  const hierarchies = (hierarchyRes.data || []) as Array<{ id: string; property_id: string | null }>;
+  const defaultHierarchy = hierarchies.find((h) => h.property_id === propertyId) || hierarchies.find((h) => !h.property_id);
 
   // 2. The chosen category's row (this property's own first, then the shared one): its team, usual priority, SLA.
   if (resolution.issue_code) {
@@ -349,6 +361,10 @@ export async function POST(request: NextRequest) {
     llm_reasoning: resolution.llm_reasoning ?? undefined,
     classification_source: resolution.decisionSource,
     confidence_score: confidenceScore,
+    // Escalation hierarchy attached on insert (web ae2d0123: saves a separate update and re-fetch)
+    hierarchy_id: defaultHierarchy?.id,
+    current_escalation_level: defaultHierarchy ? 0 : undefined,
+    escalation_last_action_at: defaultHierarchy ? new Date().toISOString() : undefined,
   };
 
   const { data: ticket, error } = await supabase.from("tickets").insert(insertPayload).select("*").single();
@@ -357,52 +373,34 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: error?.message || "Failed to create ticket" }, { status: 500 });
   }
 
-  // ── Same post-create steps as web POST /api/tickets ──
-  // 1. Attach the default escalation hierarchy (property-specific first, then org-wide)
-  let { data: defaultHierarchy } = await admin
-    .from("escalation_hierarchies")
-    .select("id")
-    .eq("organization_id", organizationId)
-    .eq("property_id", propertyId)
-    .eq("is_default", true)
-    .eq("is_active", true)
-    .maybeSingle();
-  if (!defaultHierarchy) {
-    const { data: orgWideHierarchy } = await admin
-      .from("escalation_hierarchies")
-      .select("id")
-      .eq("organization_id", organizationId)
-      .is("property_id", null)
-      .eq("is_default", true)
-      .eq("is_active", true)
-      .maybeSingle();
-    defaultHierarchy = orgWideHierarchy;
-  }
-  if (defaultHierarchy) {
-    await admin
-      .from("tickets")
-      .update({
-        hierarchy_id: defaultHierarchy.id,
-        current_escalation_level: 0,
-        escalation_last_action_at: new Date().toISOString(),
-      })
-      .eq("id", ticket.id);
-  }
-
-  // Re-fetch for trigger updates
-  const { data: updatedTicket } = await admin.from("tickets").select("*").eq("id", ticket.id).single();
-  const finalTicket = updatedTicket || ticket;
+  // ── Same post-create steps as web POST /api/tickets (web ae2d0123: no re-fetches; the hierarchy went in on insert) ──
+  const finalTicket = ticket;
 
   // 2. Auto-assign to a resolver if nobody was picked
-  if (!assignedTo && finalTicket.status === "open") {
+  // 2026-12-14: also when the DB insert trigger (auto_assign_ticket) found no on-duty resolver and set "waitlist".
+  // Before, only "open" went on, so such a ticket stayed unassigned although the property had resolvers
+  // (AP-ED-2770, ETPL plumbing, 8 active resolvers). processIntelligentAssignment only waitlists when there is
+  // no resolver at all. Web has the same gap (saas_one app/api/tickets/route.ts) — reported to the owner.
+  if (!assignedTo && !finalTicket.assigned_to && (finalTicket.status === "open" || finalTicket.status === "waitlist")) {
     try {
-      await processIntelligentAssignment(
+      const assignmentResult = await processIntelligentAssignment(
         admin,
         [{ id: finalTicket.id, property_id: propertyId, skill_group_code: resolution.skill_group, title: finalTicket.title, description: finalTicket.description }],
         propertyId,
       );
-      const { data: assignedTicket } = await admin.from("tickets").select("*").eq("id", ticket.id).single();
-      if (assignedTicket) Object.assign(finalTicket, assignedTicket);
+      const assignment = assignmentResult?.results?.[0];
+      if (assignment?.assignedTo) {
+        finalTicket.status = assignment.status;
+        finalTicket.assigned_to = assignment.assignedTo;
+        finalTicket.assigned_at = new Date().toISOString();
+        // The trigger left a waitlisted ticket's SLA unstarted; start it now, as the trigger does when it assigns.
+        if (!finalTicket.sla_started) {
+          const sla = { sla_started: true, sla_deadline: new Date(Date.now() + Number(finalTicket.sla_hours || 24) * 3_600_000).toISOString() };
+          const { error: slaErr } = await admin.from("tickets").update(sla).eq("id", ticket.id).eq("sla_started", false);
+          if (slaErr) console.error("[saas-mobile-server] SLA start after assignment failed:", slaErr.message);
+          else Object.assign(finalTicket, sla);
+        }
+      }
     } catch (assignErr) {
       console.error("[saas-mobile-server] ticket auto-assignment error:", assignErr);
     }

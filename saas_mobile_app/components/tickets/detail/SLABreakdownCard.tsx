@@ -57,8 +57,10 @@ export default function SLABreakdownCard({ ticket, isDark, cardBg, borderColor, 
   const isDone = ['resolved', 'closed'].includes(ticket.status);
   // Web measures against "now"; once a ticket is finished we measure against its
   // resolution time so a ticket closed on time does not keep turning red.
-  const referenceTime = isDone && resolvedAt ? resolvedAt : new Date();
   const isPendingValidation = ticket.status === 'pending_validation';
+  // Work finished (closed, or fixed and waiting for the client's check): measure against the fix time.
+  const workDone = (isDone || isPendingValidation) && !!resolvedAt;
+  const referenceTime = workDone ? resolvedAt! : new Date();
 
   const isSLABreached = Boolean(ticket.sla_breached) ||
     (slaDeadline !== null && slaDeadline < referenceTime && !isPendingValidation);
@@ -66,6 +68,18 @@ export default function SLABreakdownCard({ ticket, isDark, cardBg, borderColor, 
   const pausedMinutes = ticket.total_paused_minutes || 0;
   const targetHours = ticket.sla_hours || 24;
   const tone = isSLABreached ? RED : GREEN;
+  // Owner 2026-12-14: a finished job read "ON TRACK · progressing within target SLA window".
+  const statusWord = isSLABreached ? 'BREACHED' : workDone ? 'MET' : 'ON TRACK';
+  const fixedIn = workDone ? formatDuration(resolvedAt!.getTime() - new Date(ticket.created_at).getTime()) : '';
+  const spare = workDone && slaDeadline && !isSLABreached ? formatDuration(slaDeadline.getTime() - resolvedAt!.getTime()) : '';
+  const left = !workDone && slaDeadline && !isSLABreached ? formatDuration(slaDeadline.getTime() - Date.now()) : '';
+  const subline = isSLABreached
+    ? `Resolution target (${targetHours}h ${ticket.priority ? String(ticket.priority).toUpperCase() : ''} Priority) was missed.`
+    : workDone
+      ? `Fixed in ${fixedIn}${spare ? `, ${spare} before the deadline` : ''}.`
+      : left
+        ? `${left} left to fix it within the target.`
+        : 'Ticket is progressing within target SLA window.';
 
   const Pill = ({ value, label, color, bg }: { value: string; label: string; color: string; bg: string }) => (
     <View style={{ paddingHorizontal: 10, paddingVertical: 6, borderRadius: 10, backgroundColor: bg, alignItems: 'center', minWidth: 64 }}>
@@ -111,12 +125,10 @@ export default function SLABreakdownCard({ ticket, isDark, cardBg, borderColor, 
         </View>
         <View style={{ flex: 1 }}>
           <Text style={{ fontFamily: 'Urbanist-Bold', fontSize: 14, color: textPrimary }}>
-            SLA Status: <Text style={{ color: tone }}>{isSLABreached ? 'BREACHED' : 'ON TRACK'}</Text>
+            SLA Status: <Text style={{ color: tone }}>{statusWord}</Text>
           </Text>
           <Text style={{ fontFamily: 'Urbanist-Regular', fontSize: 12, color: textSecondary, marginTop: 2 }}>
-            {isSLABreached
-              ? `Resolution target (${targetHours}h ${ticket.priority ? String(ticket.priority).toUpperCase() : ''} Priority) was missed.`
-              : 'Ticket is progressing within target SLA window.'}
+            {subline}
           </Text>
         </View>
       </View>
@@ -124,6 +136,7 @@ export default function SLABreakdownCard({ ticket, isDark, cardBg, borderColor, 
       {/* Stats */}
       <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 14 }}>
         <Pill value={`${targetHours}h`} label="Target" color={textPrimary} bg={isDark ? 'rgba(255,255,255,0.05)' : '#F1F5F9'} />
+        {workDone && <Pill value={fixedIn} label="Fixed in" color={isSLABreached ? RED : GREEN} bg={isSLABreached ? 'rgba(244,63,94,0.12)' : 'rgba(16,185,129,0.12)'} />}
         {isSLABreached && <Pill value={formatDuration(breachMs)} label="Overdue By" color={RED} bg="rgba(244,63,94,0.12)" />}
       </View>
 
@@ -140,12 +153,38 @@ export default function SLABreakdownCard({ ticket, isDark, cardBg, borderColor, 
             value={fmt(ticket.assigned_at)}
           />
         )}
+        {resolvedAt && slaDeadline && resolvedAt < slaDeadline ? (
+          <>
+        {(
+          <Row
+            dot={GREEN}
+            color={GREEN}
+            label={
+              <Text style={{ fontFamily: 'Urbanist-Regular' }}>
+                {isPendingValidation ? 'Fixed · waiting for check' : 'Resolved'}
+                {isSLABreached && <Text style={{ color: RED }}>{`  (+${formatDuration(breachMs)} late)`}</Text>}
+              </Text>
+            }
+            value={fmt(resolvedAt)}
+          />
+        )}
         <Row
           dot={tone}
           color={tone}
           bold
           highlight={`${tone}1A`}
-          label={`SLA Deadline ${isSLABreached ? '— Missed' : '— Met'}`}
+          label={`SLA Deadline${isSLABreached ? ' — Missed' : workDone ? ' — Met' : ''}`}
+          value={slaDeadline ? fmt(slaDeadline) : 'Missed Deadline'}
+        />
+          </>
+        ) : (
+          <>
+        <Row
+          dot={tone}
+          color={tone}
+          bold
+          highlight={`${tone}1A`}
+          label={`SLA Deadline${isSLABreached ? ' — Missed' : workDone ? ' — Met' : ''}`}
           value={slaDeadline ? fmt(slaDeadline) : 'Missed Deadline'}
         />
         {resolvedAt && (
@@ -154,12 +193,14 @@ export default function SLABreakdownCard({ ticket, isDark, cardBg, borderColor, 
             color={GREEN}
             label={
               <Text style={{ fontFamily: 'Urbanist-Regular' }}>
-                Resolved
+                {isPendingValidation ? 'Fixed · waiting for check' : 'Resolved'}
                 {isSLABreached && <Text style={{ color: RED }}>{`  (+${formatDuration(breachMs)} late)`}</Text>}
               </Text>
             }
             value={fmt(resolvedAt)}
           />
+        )}
+          </>
         )}
       </View>
     </View>

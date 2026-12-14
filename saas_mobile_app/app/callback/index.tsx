@@ -25,6 +25,15 @@ import RouteLoading from '@/components/ui/RouteLoading';
 // Configure WebBrowser to complete the OAuth session
 WebBrowser.maybeCompleteAuthSession();
 
+
+/** Owner 2026-12-14: no "Select a Property" screen after sign-in. Open the property used last (still held)
+ *  or the first one; the header's property switch changes it later. */
+function pickStartProperty(ids: string[]): string {
+  // eslint-disable-next-line @typescript-eslint/no-var-requires
+  const saved = require('@/stores/dashboardStore').useDashboardStore.getState().selectedPropertyId as string | null;
+  return saved && ids.includes(saved) ? saved : ids[0];
+}
+
 export default function OAuthCallback() {
   const router = useRouter();
   const params = useLocalSearchParams();
@@ -241,10 +250,7 @@ export default function OAuthCallback() {
 
 
           if (orgProps && orgProps.length > 0) {
-            const propsParam = encodeURIComponent(JSON.stringify(
-              orgProps.map((p: any) => ({ id: p.id, role: mem.role }))
-            ));
-            router.replace(`/(auth)/property-selection?properties=${propsParam}`);
+            router.replace(`/property/${pickStartProperty(orgProps.map((p: any) => p.id))}` as any);
           } else {
             router.replace('/property-selection');
           }
@@ -268,10 +274,7 @@ export default function OAuthCallback() {
               return;
             }
 
-            const propsParam = encodeURIComponent(JSON.stringify(
-              propMems.map((p: any) => ({ id: p.property_id, role: p.role }))
-            ));
-            router.replace(`/(auth)/property-selection?properties=${propsParam}`);
+            router.replace(`/property/${pickStartProperty(propMems.map((p: any) => p.property_id))}` as any);
           }
           return;
         }

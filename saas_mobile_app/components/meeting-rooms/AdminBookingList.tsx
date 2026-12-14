@@ -1,4 +1,9 @@
 import React, { useMemo, useState } from 'react';
+import { CancelBookingSheet } from '@/components/meeting-rooms/v2/CancelBookingSheet';
+import { time12 } from '@/components/meeting-rooms/v2/slotRules';
+import { sounds } from '@/lib/sounds';
+import { clearMeetingCountdown, refreshDashboardAfterBooking } from '@/lib/meetingLive';
+import { track } from '@/lib/analytics';
 import {
   View,
   Text,
@@ -233,27 +238,25 @@ export default function AdminBookingList({ propertyId, rooms, bookings, currentU
     return { start: minsToTime(s), end: int.end };
   };
 
-  const handleCancel = (b: MeetingRoomBooking) => {
-    Alert.alert('Cancel booking', 'Are you sure you want to cancel this booking? Credits will be refunded and the slot will be released.', [
-      { text: 'No', style: 'cancel' },
-      {
-        text: 'Yes, cancel',
-        style: 'destructive',
-        onPress: async () => {
+  const [cancelItem, setCancelItem] = useState<MeetingRoomBooking | null>(null);
+  const handleCancel = (b: MeetingRoomBooking) => setCancelItem(b);
+  const runCancel = async (b: MeetingRoomBooking) => {
           setCancellingId(b.id);
+          sounds.tap();
           const res = await cancelMeetingRoomBookingApi(b.id);
           setCancellingId(null);
           if (res.error) {
             toast.fromError(res.error, "Couldn't cancel the booking.");
             return;
           }
+          sounds.success();
+          void clearMeetingCountdown(b.id);
+          refreshDashboardAfterBooking();
+          track('booking_cancelled');
           toast.success('Booking cancelled');
           if (detail?.id === b.id) setDetail({ ...b, status: 'cancelled' });
           useMeetingRoomStore.getState().invalidateDateCache(propertyId, cleanDate(b.booking_date));
           onChanged();
-        },
-      },
-    ]);
   };
 
   const openQuickBook = (room: MeetingRoom, range: { start: string; end: string }) => {
@@ -705,6 +708,24 @@ export default function AdminBookingList({ propertyId, rooms, bookings, currentU
         </KeyboardAvoidingView>
         <AppToast />
       </Modal>
+      <CancelBookingSheet
+        target={
+          cancelItem
+            ? {
+                room: cancelItem.meeting_room?.name || 'Room',
+                location: (cancelItem.meeting_room as any)?.location ?? null,
+                day: String(cancelItem.booking_date).slice(0, 10),
+                range: `${time12(cancelItem.start_time, false)} to ${time12(cancelItem.end_time)}`,
+                creditNote: 'Credit hours are refunded to the booker',
+              }
+            : null
+        }
+        onKeep={() => setCancelItem(null)}
+        onConfirm={async () => {
+          if (cancelItem) await runCancel(cancelItem);
+          setCancelItem(null);
+        }}
+      />
     </View>
   );
 }

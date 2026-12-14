@@ -113,5 +113,14 @@ export function effectiveChain(job: AiJob, saved: readonly string[] | null | und
     const chosen = (saved ?? []).filter(id => modelStatus(job, id, keyReady).status === 'ready');
     const out: string[] = [];
     for (const id of [...chosen, ...base]) if (!out.includes(id)) out.push(id);
-    return out;
+    // 2026-12-14 (mobile server): only call models whose key this server has. The defaults are web's (Claude, Engy glm);
+    // this server has only Groq, so every ticket tried two models that could never answer (no Claude key; glm sent to
+    // Groq → HTTP 404) and fell back to the keyword rules. Keep the models that can run, else use Groq's chat models.
+    const ready = out.filter(id => modelStatus(job, id, keyReady).status === 'ready');
+    if (ready.length) return ready;
+    const groqBackup = GROQ_BACKUP.filter(id => modelStatus(job, id, keyReady).status === 'ready');
+    return groqBackup.length ? groqBackup : out;
 }
+
+/** Last-resort chat models when none of a job's models has a key here (fast Groq models; the shared Groq keys). */
+const GROQ_BACKUP: readonly string[] = ['groq:openai/gpt-oss-120b', 'groq:llama-3.3-70b-versatile'];

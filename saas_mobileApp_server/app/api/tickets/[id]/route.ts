@@ -125,38 +125,25 @@ export async function PATCH(request: NextRequest, context: { params: Promise<{ i
     // Title/description: creator, property admin/MST/staff, or org super admin (same as web)
     const { title, description } = body;
     if (title || description) {
+      // Web 2e8e4a51 (saas_one app/api/tickets/[id]/route.ts, 2026-12): ops_super_admin, org admins, owner and admin
+      // can edit too. Same role lists as web's resolveCaller check.
       let canEditContent = ticket.raised_by === auth.user.id;
       if (!canEditContent) {
-        const { data: member } = await admin
-          .from("property_memberships")
-          .select("role")
-          .eq("user_id", auth.user.id)
-          .eq("property_id", ticket.property_id)
-          .eq("is_active", true)
-          .maybeSingle();
-        if (member && ["property_admin", "mst", "staff"].includes(String(member.role).toLowerCase())) canEditContent = true;
-      }
-      if (!canEditContent && ticket.organization_id) {
-        const { data: om } = await admin
-          .from("organization_memberships")
-          .select("role")
-          .eq("user_id", auth.user.id)
-          .eq("organization_id", ticket.organization_id)
-          .eq("is_active", true)
-          .in("role", ["ORG_SUPER_ADMIN", "org_super_admin"])
-          .maybeSingle();
-        if (om) canEditContent = true;
-      }
-      // Web (owner 2026-11-03): the org-level Tech team can edit its own organisation's tickets
-      if (!canEditContent && ticket.organization_id) {
-        const { data: techRows } = await admin
-          .from("organization_memberships")
-          .select("role, is_active")
-          .eq("user_id", auth.user.id)
-          .eq("organization_id", ticket.organization_id);
-        if ((techRows || []).some((m: any) => String(m.role || "").toLowerCase().trim() === "tech" && m.is_active !== false)) {
-          canEditContent = true;
-        }
+        const [{ data: propRows }, { data: orgRows }, { data: me }] = await Promise.all([
+          admin.from("property_memberships").select("role").eq("user_id", auth.user.id).eq("property_id", ticket.property_id).eq("is_active", true),
+          ticket.organization_id
+            ? admin.from("organization_memberships").select("role, is_active").eq("user_id", auth.user.id).eq("organization_id", ticket.organization_id)
+            : Promise.resolve({ data: [] as Array<{ role: string; is_active: boolean | null }> }),
+          admin.from("users").select("is_master_admin").eq("id", auth.user.id).maybeSingle(),
+        ]);
+        const norm = (r: unknown) => String(r || "").toLowerCase().trim();
+        const propRoles = (propRows || []).map((m: { role: string }) => norm(m.role));
+        const orgRoles = (orgRows || []).filter((m: { is_active: boolean | null }) => m.is_active !== false).map((m: { role: string }) => norm(m.role));
+        const PROP_EDIT = ["property_admin", "ops_super_admin", "org_admin", "org_super_admin", "master_admin", "owner", "admin", "mst", "staff"];
+        const ORG_EDIT = ["org_super_admin", "ops_super_admin", "org_admin", "super_admin", "master_admin", "owner", "admin", "tech"];
+        canEditContent = !!(me as { is_master_admin?: boolean } | null)?.is_master_admin
+          || propRoles.some((r) => PROP_EDIT.includes(r))
+          || orgRoles.some((r) => ORG_EDIT.includes(r));
       }
       if (!canEditContent) {
         return NextResponse.json({ error: "You do not have permission to edit the ticket content" }, { status: 403 });

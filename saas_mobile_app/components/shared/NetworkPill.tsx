@@ -4,18 +4,21 @@
  *   slow    → a thin moving line under the status bar, no text (owner 2026-11-24: the "Slow connection ·
  *             loading…" pill looked unprofessional); hides after 4 s or when the request finishes
  *   offline → "You're offline · showing saved data" (stays until back online)
- *   error   → "Couldn't reach the server"      (hides after 4 s)
+ *   error   → "Having trouble connecting"      (hides after 4 s; only after repeated failures, utils/networkToast)
+ * Look (owner 2026-12-14: "it's moving, it doesn't look good"): a steady navy pill that fades in and out in
+ * place, no slide or spring.
  *   online  → "Back online"                    (hides after 2.5 s)
+ *   updated → "Updated just now"               (hides after 1.6 s; after a pull to refresh, hooks/usePullToRefresh)
  * Fed by utils/networkToast (same calls as before), so every caller gets the new look.
  */
 import React, { useEffect, useRef, useState } from 'react';
 import { StyleSheet, Text, View, useWindowDimensions } from 'react-native';
-import Animated, { FadeIn, FadeOut, FadeOutUp, SlideInUp, useSharedValue, useAnimatedStyle, withRepeat, withTiming, Easing, cancelAnimation } from 'react-native-reanimated';
+import Animated, { FadeIn, FadeOut, useSharedValue, useAnimatedStyle, withRepeat, withTiming, Easing, cancelAnimation } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { CloudOff, Wifi, WifiOff } from 'lucide-react-native';
-import { OC, OF, OR, TINT } from '@/components/ops/theme';
+import { Check, CloudOff, Wifi, WifiOff } from 'lucide-react-native';
+import { OC, OF, OR } from '@/components/ops/theme';
 
-export type NetworkPillKind = 'slow' | 'offline' | 'error' | 'online';
+export type NetworkPillKind = 'slow' | 'offline' | 'error' | 'online' | 'updated';
 type Msg = { kind: NetworkPillKind; text: string; id: number };
 
 let listener: ((m: Msg | null) => void) | null = null;
@@ -24,18 +27,21 @@ let current: NetworkPillKind | null = null;
 
 /** Show (or replace) the pill. Offline wins over slow/error until "online" arrives. */
 export function showNetworkPill(kind: NetworkPillKind, text?: string) {
-  if (current === 'offline' && (kind === 'slow' || kind === 'error')) return;
+  if (current === 'offline' && (kind === 'slow' || kind === 'error' || kind === 'updated')) return;
+  // A connection message on screen wins over the small "updated" note.
+  if (kind === 'updated' && (current === 'error' || current === 'online')) return;
   current = kind;
   const fallback: Record<NetworkPillKind, string> = {
     slow: 'Slow connection · loading…',
     offline: "You're offline · showing saved data",
-    error: "Couldn't reach the server",
+    error: 'Having trouble connecting',
     online: 'Back online',
+    updated: 'Updated just now',
   };
   listener?.({ kind, text: text || fallback[kind], id: ++seq });
 }
 
-const HIDE_MS: Record<NetworkPillKind, number | null> = { slow: 4000, error: 4000, online: 2500, offline: null };
+const HIDE_MS: Record<NetworkPillKind, number | null> = { slow: 4000, error: 4000, online: 2500, offline: null, updated: 2000 };
 
 export default function NetworkPill() {
   const insets = useSafeAreaInsets();
@@ -62,14 +68,14 @@ export default function NetworkPill() {
 
   if (!msg) return null;
   if (msg.kind === 'slow') return <LoadingLine top={insets.top} key={msg.id} />;
-  const tone = msg.kind === 'online' ? TINT.green : TINT.red;
-  const Icon = msg.kind === 'online' ? Wifi : msg.kind === 'offline' ? WifiOff : CloudOff;
+  const iconColor = msg.kind === 'online' || msg.kind === 'updated' ? '#86EFAC' : OC.secondaryLight;
+  const Icon = msg.kind === 'updated' ? Check : msg.kind === 'online' ? Wifi : msg.kind === 'offline' ? WifiOff : CloudOff;
 
   return (
     <View pointerEvents="none" style={[s.host, { top: insets.top + 6 }]}>
-      <Animated.View key={msg.id} entering={SlideInUp.springify().damping(18)} exiting={FadeOutUp.duration(160)} style={s.pill}>
-        <View style={[s.icon, { backgroundColor: tone.bg }]}>
-          <Icon size={13} color={tone.fg} strokeWidth={2.4} />
+      <Animated.View key={msg.id} entering={FadeIn.duration(220)} exiting={FadeOut.duration(220)} style={s.pill}>
+        <View style={s.icon}>
+          <Icon size={13} color={iconColor} strokeWidth={2.4} />
         </View>
         <Text style={s.text} numberOfLines={1}>
           {msg.text}
@@ -115,15 +121,16 @@ const s = StyleSheet.create({
     paddingRight: 14,
     height: 34,
     borderRadius: OR.pill,
-    backgroundColor: '#fff',
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: OC.border,
+    backgroundColor: OC.navy,
+    // Light edge so the pill still reads on the navy dashboard header.
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.28)',
     shadowColor: '#0F172A',
-    shadowOpacity: 0.14,
-    shadowRadius: 14,
-    shadowOffset: { width: 0, height: 6 },
-    elevation: 8,
+    shadowOpacity: 0.18,
+    shadowRadius: 12,
+    shadowOffset: { width: 0, height: 4 },
+    elevation: 6,
   },
-  icon: { width: 24, height: 24, borderRadius: 12, alignItems: 'center', justifyContent: 'center' },
-  text: { flexShrink: 1, fontFamily: OF.body, fontSize: 13, color: OC.text },
+  icon: { width: 24, height: 24, borderRadius: 12, alignItems: 'center', justifyContent: 'center', backgroundColor: 'rgba(255,255,255,0.1)' },
+  text: { flexShrink: 1, fontFamily: OF.body, fontSize: 13, color: '#fff' },
 });

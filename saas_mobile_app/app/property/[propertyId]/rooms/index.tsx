@@ -9,6 +9,9 @@
  * Swaps (mobile-studio/engineering/figma-services-flow-check-2026-11-20.md): multi-slot + Custom time → one admin slot
  * (largest free ≥30 min segment for a partly booked slot); Company field → admins (canViewAll) only.
  */
+import { sounds } from '@/lib/sounds';
+import { clearMeetingCountdown, refreshDashboardAfterBooking } from '@/lib/meetingLive';
+import { track } from '@/lib/analytics';
 import React, { useEffect, useState, useRef, useMemo, useCallback } from 'react';
 import {
   View,
@@ -27,7 +30,6 @@ import {
   KeyboardAvoidingView,
   Platform,
 } from 'react-native';
-import SkeletonLoader from '@/components/ui/SkeletonLoader';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useGlobalSearchParams, useRouter, useFocusEffect } from 'expo-router';
 import { useModuleBack } from '@/lib/useModuleBack';
@@ -95,12 +97,14 @@ import { useServerQuery } from '@/hooks/useServerQuery';
 import { queryKeys } from '@/utils/queryKeys';
 import { LightThemeScope } from '@/context/ThemeContext';
 import { FilterChip, Segmented } from '@/components/ops/primitives';
+import { OpsSkeleton } from '@/components/ops/States';
 import { OC, OF, shadowCard } from '@/components/ops/theme';
 import { RoomsBrowse } from '@/components/meeting-rooms/v2/RoomsBrowse';
 import { MyBookingCard, RefillCard, GroupHeader, bookingGroup, groupTone } from '@/components/meeting-rooms/v2/BookingCards';
 import { CreditsCard } from '@/components/meeting-rooms/v2/CreditsCard';
 import { CreditUsageSheet } from '@/components/meeting-rooms/v2/CreditUsageSheet';
 import { time12, hoursBetween, hoursLabel } from '@/components/meeting-rooms/v2/slotRules';
+import { CancelBookingSheet } from '@/components/meeting-rooms/v2/CancelBookingSheet';
 import { createClient } from '@/utils/supabase/client';
 
 /** "2026-12-08" → "Tue, 8 Dec 2026" (web shows en-GB dates). */
@@ -432,7 +436,7 @@ export default function RoomsRoute() {
 }
 
 function RoomsScreen() {
-  const { propertyId, roomId: openRoomId, tab: openTab } = useGlobalSearchParams<{ propertyId: string; roomId?: string; tab?: string }>();
+  const { propertyId, roomId: openRoomId, tab: openTab, bookingId: openBookingId } = useGlobalSearchParams<{ propertyId: string; roomId?: string; tab?: string; bookingId?: string }>();
   const router = useRouter();
   const moduleBack = useModuleBack();
   const { theme } = useTheme();
@@ -723,9 +727,11 @@ function RoomsScreen() {
       setRefillSending(false);
     }
     if (res.error) {
+      track('refill_request_failed');
       setRefillError(res.error || 'Failed to send request');
       return;
     }
+    track('refill_requested', { reason: !!refillReason.trim() });
     setRefillSent(true);
     if (activeTab === 'refills') fetchMyRequests();
     setTimeout(() => {
@@ -796,13 +802,42 @@ function RoomsScreen() {
     });
     return rows;
   }, [displayedBookings, bookingWhen]);
+  // Owner 2026-12-14: "Your next booking" opens straight on that booking: My bookings, scrolled to it, highlighted.
+  const bookingListRef = useRef<FlatList<any>>(null);
+  const [focusBookingId, setFocusBookingId] = useState<string | null>(null);
+  const [cancelItem, setCancelItem] = useState<any | null>(null);
+  useEffect(() => {
+    if (!openBookingId) return;
+    setBookingWhen('upcoming');
+    setBookingScope('mine');
+    setBookingSearch('');
+    setFocusBookingId(String(openBookingId));
+  }, [openBookingId]);
+  useEffect(() => {
+    if (!focusBookingId || activeTab !== 'bookings') return;
+    const index = bookingRows.findIndex((r) => r.kind === 'item' && r.item.id === focusBookingId);
+    if (index < 0) return;
+    const t = setTimeout(() => {
+      bookingListRef.current?.scrollToIndex({ index, viewPosition: 0.3, animated: true });
+    }, 350);
+    const clear = setTimeout(() => setFocusBookingId(null), 4000);
+    return () => {
+      clearTimeout(t);
+      clearTimeout(clear);
+    };
+  }, [focusBookingId, bookingRows, activeTab]);
   const companyName = (companyBookingsQ.data as any)?.company?.name as string | undefined;
   const companyMissing = bookingScope === 'company' && companyBookingsQ.data && !(companyBookingsQ.data as any).company;
 
   async function handleCancelBooking(bookingId: string) {
+    sounds.tap();
     try {
       const res = await cancelMeetingRoomBookingApi(bookingId);
       if (res.error) throw new Error(res.error);
+      sounds.success();
+      void clearMeetingCountdown(bookingId);
+      refreshDashboardAfterBooking();
+      track('booking_cancelled');
       toast.success('Booking cancelled');
       refetch();
     } catch (err: any) {
@@ -909,7 +944,7 @@ function RoomsScreen() {
         />
       ) : isLoading && activeTab !== 'rooms' && activeTab !== 'refills' ? (
         <View style={{ flex: 1, padding: 16 }}>
-          <SkeletonLoader type="list" count={4} />
+          <OpsSkeleton variant={activeTab === 'bookings' ? 'bookings' : 'list'} count={3} />
         </View>
       ) : activeTab === 'rooms' ? (
         <View style={{ flex: 1, paddingTop: 4 }}>
@@ -1027,17 +1062,20 @@ function RoomsScreen() {
           refreshing={refillsPulling}
           onRefresh={pullRefills}
           ListHeaderComponent={
-            credit && Number(credit.remaining_hours) < Number(credit.monthly_hours) * 0.5 ? (
-              <TouchableOpacity style={styles.newRefillBtn} onPress={openRefill}>
-                <Zap size={14} color="#FFFFFF" />
-                <Text style={styles.newRefillText}>Request Credit Refill</Text>
-              </TouchableOpacity>
+            credit ? (
+              <RefillRule
+                remaining={Number(credit.remaining_hours) || 0}
+                monthly={Number(credit.monthly_hours) || 0}
+                resetAt={(credit as any).next_reset_at}
+                pending={(myRequests ?? []).some((r: any) => r.status === 'pending')}
+                onRequest={openRefill}
+              />
             ) : null
           }
           renderItem={({ item: req }) => <RefillCard req={req} />}
           ListEmptyComponent={
             refillsQ.isLoading && !refillsQ.data ? (
-              <SkeletonLoader type="list" count={3} />
+              <OpsSkeleton variant="refills" count={3} />
             ) : (
               <View style={styles.emptyState}>
                 <Zap size={48} color={colors.textTertiary} />
@@ -1049,8 +1087,12 @@ function RoomsScreen() {
         />
       ) : (
         <FlatList
+          ref={bookingListRef}
           data={bookingRows}
           keyExtractor={(row) => row.key}
+          onScrollToIndexFailed={(info) => {
+            bookingListRef.current?.scrollToOffset({ offset: info.averageItemLength * info.index, animated: true });
+          }}
           style={{ flex: 1 }}
           contentContainerStyle={[styles.listContent, { paddingBottom: Math.max(insets.bottom, 12) + 160 }]}
           showsVerticalScrollIndicator={false}
@@ -1058,13 +1100,7 @@ function RoomsScreen() {
           keyboardShouldPersistTaps="handled"
           ListHeaderComponent={
             <View>
-            {showCompanyScope ? (
-              <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginHorizontal: -20, marginBottom: 10 }} contentContainerStyle={{ paddingHorizontal: 20 }}>
-                <FilterChip label="Just me" active={bookingScope === 'mine'} onPress={() => setBookingScope('mine')} />
-                <FilterChip label={companyName ? `${companyName}` : 'My company'} active={bookingScope === 'company'} onPress={() => setBookingScope('company')} />
-              </ScrollView>
-            ) : null}
-            <View style={{ marginBottom: 12 }}>
+            <View style={{ marginBottom: 10 }}>
               <Segmented
                 options={[
                   { key: 'upcoming', label: 'Upcoming' },
@@ -1074,6 +1110,32 @@ function RoomsScreen() {
                 onChange={(v) => setBookingWhen(v as 'upcoming' | 'history')}
               />
             </View>
+            {/* Owner 2026-12-14: whose bookings is a small bronze (web secondary) toggle, not a second row of tab chips. */}
+            {showCompanyScope ? (
+              <View style={scope.row}>
+                <Text style={scope.label}>Showing</Text>
+                {(
+                  [
+                    { key: 'mine', label: 'Just me', Icon: Users },
+                    { key: 'company', label: companyName || 'My company', Icon: Building2 },
+                  ] as const
+                ).map(({ key, label, Icon }) => {
+                  const on = bookingScope === key;
+                  return (
+                    <TouchableOpacity
+                      key={key}
+                      onPress={() => setBookingScope(key)}
+                      style={[scope.chip, on && scope.chipOn]}
+                      accessibilityRole="button"
+                      accessibilityState={{ selected: on }}
+                    >
+                      <Icon size={14} color={on ? OC.secondaryDark : OC.textSoft} />
+                      <Text style={[scope.text, on && scope.textOn]} numberOfLines={1}>{label}</Text>
+                    </TouchableOpacity>
+                  );
+                })}
+              </View>
+            ) : null}
             <View style={styles.searchBox}>
               <Search size={16} color={colors.textSecondary} />
               <TextInput
@@ -1103,26 +1165,18 @@ function RoomsScreen() {
             return (
               <MyBookingCard
                 item={item}
+                highlight={item.id === focusBookingId}
                 isPast={isBookingPast(item.booking_date, item.end_time || item.start_time)}
                 showBooker={bookingScope === 'company' && showCompanyScope}
                 isMine={isMine}
                 canCancel={canCancel}
-                onCancel={() =>
-                  Alert.alert(
-                    'Cancel this booking?',
-                    `${item.meeting_room?.name || 'Room'}, ${bookingDay(item.booking_date)}, ${time12(item.start_time, false)} to ${time12(item.end_time)}.${creditFree ? '' : ' The credit hours are refunded.'}`,
-                    [
-                      { text: 'Keep it', style: 'cancel' },
-                      { text: 'Cancel booking', style: 'destructive', onPress: () => handleCancelBooking(item.id) },
-                    ],
-                  )
-                }
+                onCancel={() => setCancelItem(item)}
               />
             );
           }}
           ListEmptyComponent={
             bookingScope === 'company' && companyBookingsQ.isLoading && !companyBookingsQ.data ? (
-              <SkeletonLoader type="list" count={3} />
+              <OpsSkeleton variant="bookings" count={3} />
             ) : companyMissing ? (
               <View style={styles.emptyState}>
                 <Building2 size={48} color={colors.textTertiary} />
@@ -1230,6 +1284,24 @@ function RoomsScreen() {
         <AppToast />
       </Modal>
 
+      <CancelBookingSheet
+        target={
+          cancelItem
+            ? {
+                room: cancelItem.meeting_room?.name || 'Room',
+                location: cancelItem.meeting_room?.location ?? null,
+                day: bookingDay(cancelItem.booking_date),
+                range: `${time12(cancelItem.start_time, false)} to ${time12(cancelItem.end_time)}`,
+                creditNote: creditFree ? null : `${hoursLabel(hoursBetween(cancelItem.start_time, cancelItem.end_time))} goes back to your room credits`,
+              }
+            : null
+        }
+        onKeep={() => setCancelItem(null)}
+        onConfirm={async () => {
+          await handleCancelBooking(cancelItem.id);
+          setCancelItem(null);
+        }}
+      />
     </View>
   );
 }
@@ -1237,6 +1309,76 @@ function RoomsScreen() {
 // ─── Styles ────────────────────────────────────────────────────────────────────
 
 // Themed styles (the screen was dark-only)
+/**
+ * Owner 2026-12-14: say on the Refills page when a refill can be asked for. Rule (owner kept it): once less than half
+ * of the month's credits are left. Servers also refuse a second request while one is waiting.
+ */
+function RefillRule({ remaining, monthly, resetAt, pending, onRequest }: { remaining: number; monthly: number; resetAt?: string | null; pending: boolean; onRequest: () => void }) {
+  const half = monthly / 2;
+  const open = remaining < half;
+  const pct = monthly > 0 ? Math.max(0, Math.min(1, remaining / monthly)) : 0;
+  const reset = resetAt ? new Date(resetAt).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' }) : null;
+  return (
+    <View style={rr.card}>
+      <Text style={rr.kicker}>HOW REFILLS WORK</Text>
+      <Text style={rr.rule}>
+        You can ask for extra hours once you have <Text style={rr.em}>less than half</Text> of your monthly credits left
+        {monthly ? ` (under ${hoursLabel(half)} of ${hoursLabel(monthly)})` : ''}. An admin approves each request.
+      </Text>
+      <View style={rr.track}>
+        <View style={[rr.fill, { width: `${pct * 100}%`, backgroundColor: open ? OC.secondary : OC.primary }]} />
+        <View style={rr.mark} />
+      </View>
+      <View style={rr.legend}>
+        <Text style={rr.legendText}>{hoursLabel(remaining)} left</Text>
+        <Text style={rr.legendText}>Refill opens below {hoursLabel(half)}</Text>
+      </View>
+      {pending ? (
+        <View style={rr.status}>
+          <Text style={rr.statusText}>Your request is waiting for an admin. You can ask again once it is decided.</Text>
+        </View>
+      ) : open ? (
+        <TouchableOpacity style={rr.btn} onPress={onRequest} accessibilityRole="button">
+          <Zap size={16} color="#fff" />
+          <Text style={rr.btnText}>Request a refill</Text>
+        </TouchableOpacity>
+      ) : (
+        <View style={rr.status}>
+          <Text style={rr.statusText}>
+            You still have {hoursLabel(remaining)}. The button appears here once you are below {hoursLabel(half)}
+            {reset ? `, and credits reset on ${reset}` : ''}.
+          </Text>
+        </View>
+      )}
+    </View>
+  );
+}
+
+const rr = StyleSheet.create({
+  card: { backgroundColor: '#fff', borderRadius: 22, padding: 16, marginBottom: 16, borderWidth: 1, borderColor: OC.hairline, ...shadowCard },
+  kicker: { fontFamily: OF.display, fontSize: 11, letterSpacing: 1.2, color: OC.secondaryDark },
+  rule: { fontFamily: OF.body, fontSize: 14, lineHeight: 20, color: OC.text, marginTop: 8 },
+  em: { fontFamily: OF.display, color: OC.text },
+  track: { height: 8, borderRadius: 4, backgroundColor: '#E6EEF0', marginTop: 14, overflow: 'hidden' },
+  fill: { height: 8, borderRadius: 4 },
+  mark: { position: 'absolute', left: '50%', top: -2, width: 2, height: 12, backgroundColor: OC.secondaryDark },
+  legend: { flexDirection: 'row', justifyContent: 'space-between', marginTop: 6 },
+  legendText: { fontFamily: OF.body, fontSize: 12, color: OC.textSoft },
+  status: { marginTop: 14, backgroundColor: OC.secondarySoft, borderRadius: 14, padding: 12 },
+  statusText: { fontFamily: OF.body, fontSize: 13, lineHeight: 18, color: OC.secondaryDark },
+  btn: { marginTop: 14, minHeight: 50, borderRadius: 999, backgroundColor: OC.navy, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8 },
+  btnText: { fontFamily: OF.display, fontSize: 15, color: '#fff' },
+});
+
+const scope = StyleSheet.create({
+  row: { flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 12 },
+  label: { fontFamily: OF.body, fontSize: 12, color: OC.textSoft, marginRight: 2 },
+  chip: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 12, minHeight: 34, borderRadius: 999, borderWidth: 1, borderColor: OC.border, backgroundColor: '#fff', maxWidth: 180 },
+  chipOn: { backgroundColor: OC.secondarySoft, borderColor: OC.secondaryLight },
+  text: { fontFamily: OF.body, fontSize: 13, color: OC.textMuted },
+  textOn: { fontFamily: OF.display, color: OC.secondaryDark },
+});
+
 const makeStyles = (c: typeof Colors.light, isDark: boolean) => StyleSheet.create({
   container: { flex: 1 },
   header: { paddingHorizontal: 20, paddingBottom: 12, zIndex: 10 },
@@ -1258,7 +1400,7 @@ const makeStyles = (c: typeof Colors.light, isDark: boolean) => StyleSheet.creat
   changePropertyText: { fontFamily: OF.display, fontSize: 13, color: OC.textMuted },
   propertyCard: { flexDirection: 'row', alignItems: 'center', gap: 12, padding: 14, borderRadius: 22, backgroundColor: '#fff', marginBottom: 10, ...shadowCard },
   propertyIcon: { width: 40, height: 40, borderRadius: 12, backgroundColor: 'rgba(112,143,150,0.18)', alignItems: 'center', justifyContent: 'center' },
-  newRefillBtn: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, height: 52, borderRadius: 18, backgroundColor: OC.navy, marginBottom: 12 },
+  newRefillBtn: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, minHeight: 52, borderRadius: 18, backgroundColor: OC.navy, marginBottom: 12 },
   newRefillText: { fontSize: 13, fontFamily: 'Urbanist-Bold', color: '#FFFFFF' },
   modalOverlay: { flex: 1, backgroundColor: isDark ? 'rgba(0,0,0,0.65)' : 'rgba(15,23,42,0.4)', justifyContent: 'center', padding: 24 },
   modalCard: { backgroundColor: c.card, borderRadius: 20, padding: 18, borderWidth: 1, borderColor: isDark ? 'rgba(255,255,255,0.1)' : c.border },
@@ -1277,7 +1419,7 @@ const makeStyles = (c: typeof Colors.light, isDark: boolean) => StyleSheet.creat
   loadingState: { flex: 1, alignItems: 'center', justifyContent: 'center' },
   loadingText: { fontSize: 14, fontFamily: 'Urbanist-Medium', color: c.textSecondary, marginTop: 16 },
   listContent: { paddingHorizontal: 20, paddingTop: 8 },
-  searchBox: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 14, height: 50, borderRadius: 18, backgroundColor: '#fff', marginBottom: 12, ...shadowCard },
+  searchBox: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 14, minHeight: 50, borderRadius: 18, backgroundColor: '#fff', marginBottom: 12, ...shadowCard },
   searchInput: { flex: 1, paddingVertical: 0, fontSize: 14, fontFamily: OF.body, color: OC.text },
   bookingCard: { borderRadius: 22, backgroundColor: '#fff', marginBottom: 12, ...shadowCard },
   cardContent: { padding: 16 },

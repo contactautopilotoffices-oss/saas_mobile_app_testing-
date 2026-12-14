@@ -9,8 +9,12 @@
  * narrowed to the caller either way. Cancel is PATCH /api/meeting-room-bookings/:id (own booking; HR/CRM
  * bookings have no credits to refund).
  */
+import { sounds } from '@/lib/sounds';
+import { clearMeetingCountdown, refreshDashboardAfterBooking } from '@/lib/meetingLive';
+import { track } from '@/lib/analytics';
 import React, { useMemo, useRef, useState } from 'react';
-import { View, Text, StyleSheet, FlatList, RefreshControl, Alert, ActivityIndicator } from 'react-native';
+import { CancelBookingSheet } from '@/components/meeting-rooms/v2/CancelBookingSheet';
+import { View, Text, StyleSheet, FlatList, RefreshControl, ActivityIndicator } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useQueryClient } from '@tanstack/react-query';
@@ -85,13 +89,18 @@ export default function MyRoomBookings({ propertyId, userId }: { propertyId: str
     if (cancellingRef.current) return;
     cancellingRef.current = true;
     setCancellingId(booking.id);
+    sounds.tap();
     try {
       const res = await cancelMeetingRoomBookingApi(booking.id);
       if (res.error) throw new Error(res.error);
+      sounds.success();
+      void clearMeetingCountdown(booking.id);
+      refreshDashboardAfterBooking();
+      track('booking_cancelled');
       toast.success('Booking cancelled');
       // Free the slot in the Rooms tab too (availability keys start with ['meeting-rooms', propertyId]).
       queryClient.invalidateQueries({ queryKey: ['meeting-rooms', propertyId] });
-      await q.refetch();
+      void q.refetch(); // don't keep the cancel box spinning while the list reloads
     } catch (err: any) {
       toast.fromError(err, "Couldn't cancel the booking.");
     } finally {
@@ -100,12 +109,8 @@ export default function MyRoomBookings({ propertyId, userId }: { propertyId: str
     }
   };
 
-  const confirmCancel = (booking: MeetingRoomBooking) => {
-    Alert.alert('Cancel booking', `Cancel ${booking.meeting_room?.name || 'this room'} on ${formatDate(booking.booking_date)}, ${hhmm(booking.start_time)} - ${hhmm(booking.end_time)}?`, [
-      { text: 'No', style: 'cancel' },
-      { text: 'Cancel booking', style: 'destructive', onPress: () => doCancel(booking) },
-    ]);
-  };
+  const [cancelItem, setCancelItem] = useState<MeetingRoomBooking | null>(null);
+  const confirmCancel = (booking: MeetingRoomBooking) => setCancelItem(booking);
 
   if (q.isLoading && !q.data) return <LoadingState variant="cards" count={3} style={{ padding: 16 }} />;
   if (q.isError && !q.data) {
@@ -113,6 +118,7 @@ export default function MyRoomBookings({ propertyId, userId }: { propertyId: str
   }
 
   return (
+    <>
     <FlatList
       data={bookings}
       keyExtractor={(b) => b.id}
@@ -177,6 +183,25 @@ export default function MyRoomBookings({ propertyId, userId }: { propertyId: str
         <EmptyState icon="calendar-outline" title="No bookings yet" message="Rooms you book at this property show up here." />
       }
     />
+    <CancelBookingSheet
+      target={
+        cancelItem
+          ? {
+              room: cancelItem.meeting_room?.name || 'Room',
+              location: (cancelItem.meeting_room as any)?.location ?? null,
+              day: formatDate(cancelItem.booking_date),
+              range: `${hhmm(cancelItem.start_time)} – ${hhmm(cancelItem.end_time)}`,
+              creditNote: 'Credit hours go back to your balance',
+            }
+          : null
+      }
+      onKeep={() => setCancelItem(null)}
+      onConfirm={async () => {
+        if (cancelItem) await doCancel(cancelItem);
+        setCancelItem(null);
+      }}
+    />
+    </>
   );
 }
 

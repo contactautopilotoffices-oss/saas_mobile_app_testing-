@@ -28,6 +28,7 @@ import Animated, {
   withTiming,
 } from 'react-native-reanimated';
 import Svg, { Circle } from 'react-native-svg';
+import { sounds } from '@/lib/sounds';
 import { Check, PackageCheck, Store, UserRoundCheck, CircleCheckBig, ShieldCheck } from 'lucide-react-native';
 import { haptics } from '@/lib/haptics';
 import { OC, OF } from './theme';
@@ -187,6 +188,7 @@ let sseq = 0;
 /** Show the success burst (falls back silently when the host is not mounted). */
 export function showSuccess(opts: { kind?: SuccessKind; title: string; sub?: string }) {
   haptics.success();
+  sounds.success();
   pushSuccess?.({ id: ++sseq, kind: opts.kind ?? 'done', title: opts.title, sub: opts.sub });
 }
 

@@ -15,6 +15,10 @@ import {
   Platform,
   ActivityIndicator,
 } from 'react-native';
+import { GestureHandlerRootView } from 'react-native-gesture-handler';
+import ReanimatedSwipeable from 'react-native-gesture-handler/ReanimatedSwipeable';
+import Animated, { FadeOut, LinearTransition } from 'react-native-reanimated';
+import * as haptics from '@/lib/haptics';
 import { Zap, CreditCard, ClipboardList, Wallet, FileText, IndianRupee, Paperclip, X } from 'lucide-react-native';
 import Tap from '@/components/ui/Tap';
 import { OC, OF, OR, TINT, TintName, shadowCard } from '@/components/ops/theme';
@@ -43,6 +47,8 @@ interface Props {
   onClose: () => void;
   propertyId: string;
   role?: string;
+  /** Shown above the list, e.g. the tenant's next room booking. */
+  topCard?: React.ReactNode;
 }
 
 type TabKey = 'notifications' | 'pending';
@@ -74,11 +80,19 @@ export async function fetchNotifications(role?: string): Promise<any[]> {
   if (!response.success || !response.data) {
     throw new Error('Failed to load notifications');
   }
-  const rawData = response.data || [];
+  // notifications.created_at is a "timestamp without time zone" holding UTC (e.g. 2026-12-11T11:59:38).
+  // new Date() reads such a string as phone-local time, so in India every row looked 5h 30m old.
+  const rawData = (response.data || []).map((n) => ({ ...n, created_at: asUtcIso(n.created_at) }));
   return role === 'tenant' ? rawData.filter((n) => !isChecklistNotif(n)) : rawData;
 }
 
-export default function NotificationModal({ visible, onClose, propertyId, role }: Props) {
+/** Adds the missing "Z" to a time-zone-less ISO timestamp so it is read as UTC. */
+export function asUtcIso(value: unknown): any {
+  if (typeof value !== 'string') return value;
+  return /T\d{2}:\d{2}(:\d{2}(\.\d+)?)?$/.test(value) ? `${value}Z` : value;
+}
+
+export default function NotificationModal({ visible, onClose, propertyId, role, topCard }: Props) {
   const { user } = useAuth();
   const [activeTab, setActiveTab] = useState<TabKey>('notifications');
   const router = useRouter();
@@ -98,6 +112,11 @@ export default function NotificationModal({ visible, onClose, propertyId, role }
   );
   const notifications = data ?? NO_NOTIFICATIONS;
   const unreadCount = notifications.filter((n) => !n.is_read).length;
+  // Owner 2026-12-11: a notification leaves the list once it is read (tap, swipe or Mark all read).
+  // Read ones stay reachable under "Show earlier".
+  const [showEarlier, setShowEarlier] = useState(false);
+  const readCount = notifications.length - unreadCount;
+  const listData = showEarlier ? notifications : notifications.filter((n) => !n.is_read);
   const [markingAll, setMarkingAll] = useState(false);
   const markAllRead = async () => {
     if (!user?.id || markingAll) return;
@@ -187,7 +206,30 @@ export default function NotificationModal({ visible, onClose, propertyId, role }
     // No linked ticket: stay on the list; the row is now marked read.
   };
 
+  // Swipe either way to clear an unread row: it is marked read and slides off the list.
+  const renderSwipeBg = (align: 'left' | 'right') => () => (
+    <View style={[styles.swipeBg, align === 'left' ? { alignItems: 'flex-start' } : { alignItems: 'flex-end' }]}>
+      <Ionicons name="checkmark-done" size={20} color="#fff" />
+      <Text style={styles.swipeBgText}>Read</Text>
+    </View>
+  );
+
   const renderItem = ({ item }: { item: any }) => (
+    <Animated.View exiting={FadeOut.duration(180)} layout={LinearTransition.duration(220)}>
+    <ReanimatedSwipeable
+      enabled={!item.is_read}
+      friction={1.4}
+      overshootLeft={false}
+      overshootRight={false}
+      leftThreshold={80}
+      rightThreshold={80}
+      renderLeftActions={renderSwipeBg('left')}
+      renderRightActions={renderSwipeBg('right')}
+      onSwipeableWillOpen={() => {
+        haptics.tap();
+        markRead(item);
+      }}
+    >
     <TouchableOpacity
       style={[styles.notificationItem, { backgroundColor: isDark ? 'rgba(255,255,255,0.05)' : colors.surface, borderColor: colors.border }]}
       onPress={() => handleNotificationPress(item)}
@@ -218,10 +260,25 @@ export default function NotificationModal({ visible, onClose, propertyId, role }
         <Text style={[styles.notificationTime, { color: isDark ? colors.textTertiary : colors.textSecondary }]}>{formatNotificationTime(item.created_at)}</Text>
       </View>
     </TouchableOpacity>
+    </ReanimatedSwipeable>
+    </Animated.View>
   );
+
+  const earlierToggle = readCount > 0 ? (
+    <Tap
+      onPress={() => setShowEarlier((v) => !v)}
+      style={styles.earlier}
+      accessibilityRole="button"
+      accessibilityLabel={showEarlier ? 'Hide read notifications' : `Show ${readCount} read notifications`}
+    >
+      <Text style={styles.earlierText}>{showEarlier ? 'Hide read notifications' : `Show earlier (${readCount} read)`}</Text>
+    </Tap>
+  ) : null;
 
   return (
     <Modal visible={visible} animationType="slide" transparent onRequestClose={onClose}>
+      {/* Android modals sit outside the app's gesture root, so the swipeable rows need their own. */}
+      <GestureHandlerRootView style={{ flex: 1 }}>
       <View style={[styles.container, { backgroundColor: colors.background }]}>
         <View style={[styles.modalContent, { paddingTop: insets.top + 10 }]}>
           <View style={styles.header}>
@@ -246,21 +303,25 @@ export default function NotificationModal({ visible, onClose, propertyId, role }
             />
           ) : (
             <FlatList
-              data={notifications}
+              data={listData}
               keyExtractor={(item) => String(item.id)}
               renderItem={renderItem}
               contentContainerStyle={[styles.listContent, { paddingBottom: insets.bottom + 40 }]}
               showsVerticalScrollIndicator={false}
               refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={colors.primary} />}
               ListHeaderComponent={
-                <PendingActionsSection inbox={inbox} propertyId={propertyId} onNavigate={onClose} style={{ marginBottom: 16 }} />
+                <>
+                  {topCard}
+                  <PendingActionsSection inbox={inbox} propertyId={propertyId} onNavigate={onClose} style={{ marginBottom: 16 }} />
+                </>
               }
+              ListFooterComponent={earlierToggle}
               ListEmptyComponent={
                 inbox.items.length ? null : (
                   <EmptyState
                     icon="notifications-outline"
-                    title="No notifications yet"
-                    message="Updates about your tickets and visitors show up here."
+                    title={readCount > 0 ? "You're all caught up" : 'No notifications yet'}
+                    message={readCount > 0 ? 'Read notifications are under Show earlier.' : 'Updates about your tickets and visitors show up here.'}
                   />
                 )
               }
@@ -268,6 +329,7 @@ export default function NotificationModal({ visible, onClose, propertyId, role }
           )}
         </View>
       </View>
+      </GestureHandlerRootView>
     </Modal>
   );
 }
@@ -291,6 +353,10 @@ const styles = StyleSheet.create({
   unreadDot: { width: 8, height: 8, borderRadius: 4, backgroundColor: '#3B82F6', marginLeft: 8 },
   notificationBody: { fontFamily: 'Urbanist-Regular', fontSize: 13, lineHeight: 18, marginBottom: 6 },
   notificationTime: { fontFamily: 'Urbanist-Regular', fontSize: 11 },
+  swipeBg: { flex: 1, justifyContent: 'center', paddingHorizontal: 22, borderRadius: 12, marginBottom: 10, backgroundColor: '#1F3B44' },
+  swipeBgText: { fontFamily: 'Urbanist-SemiBold', fontSize: 12, color: '#fff', marginTop: 2 },
+  earlier: { alignSelf: 'center', paddingHorizontal: 16, paddingVertical: 10, marginTop: 4, borderRadius: 999, backgroundColor: '#EEF2F4' },
+  earlierText: { fontFamily: 'Urbanist-SemiBold', fontSize: 13, color: '#1F3B44' },
 });
 
 // ── Needs your action ────────────────────────────────────────────────────────────────────────────

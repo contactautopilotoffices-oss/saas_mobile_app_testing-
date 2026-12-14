@@ -255,8 +255,25 @@ export async function GET(request: NextRequest, context: { params: Promise<{ id:
       return { msts, nameMap, populatedActivities, activityError: activityRes.error };
     });
 
-    const [commentsRes, escalationRes, featureRes, visibilityRes, profileRes, assetsRes, procurementLogsRes, names]: any[] =
-      await Promise.all([commentsP, escalationP, featureP, visibilityP, profileP, assetsP, procurementLogsP, namesP]);
+    // Web abcdbba3 (people-roles route): the real roles of who raised it and who is servicing it — the active property
+    // role, else the active organisation role. Only role names; the caller already passed the ticket access check.
+    const roleOf = async (userId: string | null | undefined): Promise<string | null> => {
+      if (!userId) return null;
+      if (ticket.property_id) {
+        const { data } = await admin.from("property_memberships").select("role").eq("user_id", userId).eq("property_id", ticket.property_id).eq("is_active", true).limit(1);
+        if (data?.[0]?.role) return data[0].role;
+      }
+      const orgId = ticket.organization_id;
+      if (orgId) {
+        const { data } = await admin.from("organization_memberships").select("role").eq("user_id", userId).eq("organization_id", orgId).eq("is_active", true).limit(1);
+        if (data?.[0]?.role) return data[0].role;
+      }
+      return null;
+    };
+    const peopleRolesP = Promise.all([roleOf(ticket.raised_by), roleOf(ticket.assigned_to)]);
+
+    const [commentsRes, escalationRes, featureRes, visibilityRes, profileRes, assetsRes, procurementLogsRes, names, peopleRoles]: any[] =
+      await Promise.all([commentsP, escalationP, featureP, visibilityP, profileP, assetsP, procurementLogsP, namesP, peopleRolesP]);
 
     if (commentsRes.error) console.error("[tickets/[id]/details] Comments error:", commentsRes.error);
     if (names.activityError) console.error("[tickets/[id]/details] Activity error:", names.activityError);
@@ -273,6 +290,8 @@ export async function GET(request: NextRequest, context: { params: Promise<{ id:
       success: true,
       ticket,
       currentUserRole: userRole,
+      creatorRole: peopleRoles[0],
+      assigneeRole: peopleRoles[1],
       comments: commentsRes.data ?? [],
       activities: names.populatedActivities,
       escalationLogs: escalationRes.data ?? [],

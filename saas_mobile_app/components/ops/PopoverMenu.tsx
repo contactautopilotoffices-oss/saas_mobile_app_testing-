@@ -7,8 +7,8 @@
  *   <Pressable ref={menu.ref} onPress={menu.open}>…</Pressable>
  *   <PopoverMenu {...menu.props} sections={[[{ key, label, icon, onPress }], [{ …, danger: true }]]} />
  */
-import React, { useCallback, useRef, useState } from 'react';
-import { Modal, Platform, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { BackHandler, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
 import Animated, { FadeIn, FadeOut, Keyframe } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import SafeBlurView from '@/components/ui/SafeBlurView';
@@ -62,6 +62,18 @@ export default function PopoverMenu({
   const { width: W, height: H } = useWindowDimensions();
   const insets = useSafeAreaInsets();
   const groups = sections.filter((g) => g.length > 0);
+  const open = !!anchor && groups.length > 0;
+  // Owner 2026-12-14: Back with the menu open closed the whole ticket page. While the menu is open it takes
+  // the back button first (BackHandler calls the newest listener first), so a screen's own back handler
+  // (useModuleBack, sidebars) never runs underneath it.
+  useEffect(() => {
+    if (!open) return undefined;
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+      onClose();
+      return true;
+    });
+    return () => sub.remove();
+  }, [open, onClose]);
   if (!anchor || groups.length === 0) return null;
 
   const below = anchor.y + anchor.height / 2 < H / 2;

@@ -68,6 +68,7 @@ import {
   MeetingRoomSlot,
 } from '@/services/meetingRoomService';
 import { slotAvailability, roomTodayStatus, toMins, time12 as slotTime12 } from '@/components/meeting-rooms/v2/slotRules';
+import { syncMeetingCountdowns, type LiveBooking } from '@/lib/meetingLive';
 import { RoomArt } from '@/components/meeting-rooms/v2/RoomArt';
 import { RoomDetail, availabilityKey } from '@/components/meeting-rooms/v2/RoomDetail';
 import { queryKeys } from '@/utils/queryKeys';
@@ -75,11 +76,16 @@ import { SLOTS_KEY } from '@/components/meeting-rooms/v2/RoomsBrowse';
 import { useServerQuery } from '@/hooks/useServerQuery';
 import { vmsService } from '@/services/vmsService';
 import { TicketCreateModal } from '../tickets/TicketCreateModal';
+import { getTicketProgress } from '@/utils/ticketing/ticketProgress';
 import NotificationModal, { fetchNotifications, notificationsQueryKey } from '@/components/notifications/NotificationModal';
 import { mmkvAsyncStorage } from '@/utils/storage';
 import SignOutModal from '@/components/ui/SignOutModal';
 import FeedbackSheet from '@/components/feedback/FeedbackSheet';
-import { AutopilotLogo } from '@/components/ui/AutopilotLogo';
+import Animated, { useAnimatedProps } from 'react-native-reanimated';
+import { CountUp, Float, useFillIn } from '@/components/ui/motion';
+import { SideDrawer, SideDrawerEdge, useSideDrawer } from '@/components/tenant/SideDrawer';
+import { useDashboardStore } from '@/stores/dashboardStore';
+import { TenantPropertySheet, type TenantProperty } from '@/components/tenant/TenantPropertySheet';
 import Tap from '@/components/ui/Tap';
 import { haptics } from '@/lib/haptics';
 import { OCard, IconChip, FilterChip, SkeletonBar, Badge } from '@/components/ops/primitives';
@@ -105,6 +111,7 @@ type HomeTicket = {
   photo_before_url?: string | null;
   photo_after_url?: string | null;
   resolved_at?: string | null;
+  work_started_at?: string | null;
   assignee?: { full_name?: string | null } | null;
 };
 
@@ -121,7 +128,9 @@ type HomeData = {
   toCheck: HomeTicket[];
   credit: { remaining: number; monthly: number; resetsAt?: string | null } | null;
   upcomingBookings: number;
-  nextBooking: { date: string; start: string; end: string; room: string; location?: string } | null;
+  nextBooking: { id: string; date: string; start: string; end: string; room: string; location?: string } | null;
+  /** Own upcoming bookings, for the live countdown in the notification tray (lib/meetingLive). */
+  myUpcoming?: LiveBooking[];
   rooms: RoomToday[];
   roomsFreeNow: number;
   visitorsToday: number;
@@ -150,11 +159,27 @@ const STATUS_LABEL: Record<string, string> = {
 const statusLabel = (s: string) => STATUS_LABEL[s] ?? s.replace(/_/g, ' ').replace(/^\w/, (c) => c.toUpperCase());
 
 const STEPS = ['Raised', 'Assigned', 'Working', 'Done'];
+/** Same stage rules as the ticket page and Requests list (utils/ticketing/ticketProgress): waitlist / on hold are
+ *  not "Working" — waitlist means nobody has the ticket yet. Pending validation sits on the last dot here. */
 function stepOf(t: HomeTicket) {
-  if (['pending_validation', 'resolved', 'closed'].includes(t.status)) return 3;
-  if (['in_progress', 'paused', 'waitlist', 'blocked'].includes(t.status)) return 2;
-  if (t.status === 'assigned' || t.assigned_to) return 1;
-  return 0;
+  if (t.status === 'pending_validation') return 3;
+  const { stages, index } = getTicketProgress({
+    status: t.status,
+    validationEnabled: false,
+    assigned: !!t.assigned_to,
+    workStartedAt: t.work_started_at,
+  });
+  return Math.min(index, stages.length - 1);
+}
+
+function appVersionLabel(): string | undefined {
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    const C = require('expo-constants').default;
+    return C?.expoConfig?.version ?? C?.nativeApplicationVersion ?? undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 function initialsOf(name: string) {
@@ -238,7 +263,7 @@ async function loadHome(
     { op: 'eq' as const, column: 'raised_by', value: userId },
   ];
   const ticketSelect =
-    'id, ticket_number, title, status, priority, created_at, raised_by, assigned_to, sla_deadline, sla_breached, sla_paused, photo_before_url, photo_after_url, resolved_at, assignee:users!assigned_to(full_name)';
+    'id, ticket_number, title, status, priority, created_at, raised_by, assigned_to, sla_deadline, sla_breached, sla_paused, photo_before_url, photo_after_url, resolved_at, work_started_at, assignee:users!assigned_to(full_name)';
   const now = new Date();
   const today = ymd(now);
   const nowMins = now.getHours() * 60 + now.getMinutes();
@@ -350,10 +375,21 @@ async function loadHome(
         ? { remaining: Number(credit.remaining_hours) || 0, monthly: Number(credit.monthly_hours) || 0, resetsAt: credit.next_reset_at }
         : null,
     upcomingBookings: bookingsOk ? mine.length : prev?.upcomingBookings ?? 0,
+    myUpcoming: !bookingsOk
+      ? prev?.myUpcoming ?? []
+      : mine.slice(0, 5).map((b) => ({
+          id: b.id,
+          propertyId: b.property_id || propertyId,
+          room: b.meeting_room?.name || 'Meeting room',
+          location: b.meeting_room?.location ?? null,
+          date: b.booking_date,
+          start: b.start_time,
+          end: b.end_time,
+        })),
     nextBooking: !bookingsOk
       ? prev?.nextBooking ?? null
       : nb
-        ? { date: nb.booking_date, start: nb.start_time, end: nb.end_time, room: nb.meeting_room?.name || 'Meeting room', location: nb.meeting_room?.location }
+        ? { id: nb.id, date: nb.booking_date, start: nb.start_time, end: nb.end_time, room: nb.meeting_room?.name || 'Meeting room', location: nb.meeting_room?.location }
         : null,
     rooms: roomsOk ? rooms.slice(0, 8) : prev?.rooms ?? [],
     roomsFreeNow: roomsOk ? rooms.filter((r) => r.status.tone === 'free' || r.status.tone === 'partial').length : prev?.roomsFreeNow ?? 0,
@@ -392,22 +428,51 @@ function nextBookingWhen(nb: NonNullable<HomeData['nextBooking']>) {
   return start.toLocaleDateString('en-IN', { weekday: 'short', day: 'numeric', month: 'short' });
 }
 
+/** "Your next booking" card. Owner 2026-12-14: shown on the dashboard and at the top of Notifications. */
+function NextBookingCard({ nb, onPress, style }: { nb: NonNullable<HomeData['nextBooking']>; onPress: () => void; style?: any }) {
+  return (
+    <Tap onPress={onPress} accessibilityRole="button" style={style}>
+      <LinearGradient colors={['#E6EEF0', '#F5EEE4']} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={s.next}>
+        <View style={s.cal}>
+          <Text style={s.calMon} maxFontSizeMultiplier={1}>{new Date(`${nb.date}T00:00:00`).toLocaleDateString('en-IN', { month: 'short' }).toUpperCase()}</Text>
+          <Text style={s.calDay} maxFontSizeMultiplier={1}>{Number(nb.date.slice(8, 10))}</Text>
+        </View>
+        <View style={{ flex: 1, marginLeft: 12, minWidth: 0 }}>
+          <Text style={[s.rowTitle, { fontSize: 14 }]} numberOfLines={1}>
+            Your next booking · {nextBookingWhen(nb)}
+          </Text>
+          <Text style={s.rowSub} numberOfLines={1}>
+            {slotTime12(nb.start)} – {slotTime12(nb.end)} · {nb.room}
+            {nb.location ? `, ${nb.location}` : ''}
+          </Text>
+        </View>
+        <ChevronRight size={18} color={OC.textSoft} />
+      </LinearGradient>
+    </Tap>
+  );
+}
+
+const AnimatedCircle = Animated.createAnimatedComponent(Circle);
+
+/** Credits ring; the arc fills from 0 when the number arrives (owner 2026-12-14, loading animations). */
 function Ring({ pct, size = 76 }: { pct: number; size?: number }) {
   const stroke = 8;
   const r = (size - stroke) / 2;
   const c = 2 * Math.PI * r;
+  const p = useFillIn(150, 900, pct);
+  const arc = useAnimatedProps(() => ({ strokeDasharray: [(c * pct * p.value) / 100, c] as any }));
   return (
     <Svg width={size} height={size} style={StyleSheet.absoluteFill}>
-      <Circle cx={size / 2} cy={size / 2} r={r} stroke="#E2E8F0" strokeWidth={stroke} fill="none" />
+      <Circle cx={size / 2} cy={size / 2} r={r} stroke="#E6EEF0" strokeWidth={stroke} fill="none" />
       {pct > 0 ? (
-        <Circle
+        <AnimatedCircle
           cx={size / 2}
           cy={size / 2}
           r={r}
-          stroke={pct < 20 ? OC.warning : OC.primary}
+          stroke={pct < 20 ? OC.warning : OC.secondary}
           strokeWidth={stroke}
           fill="none"
-          strokeDasharray={`${(c * pct) / 100} ${c}`}
+          animatedProps={arc}
           strokeLinecap="round"
           transform={`rotate(-90 ${size / 2} ${size / 2})`}
         />
@@ -424,9 +489,10 @@ export default function TenantDashboard({ propertyId, isSuperTenant }: TenantDas
   const { user, membership, signOut } = useAuth();
 
   const [selectedPropertyId, setSelectedPropertyId] = useState(propertyId);
+  useEffect(() => setSelectedPropertyId(propertyId), [propertyId]);
   const [showTicketModal, setShowTicketModal] = useState(false);
   const [showNotifications, setShowNotifications] = useState(false);
-  const [showDrawer, setShowDrawer] = useState(false);
+  const drawer = useSideDrawer();
   const [showSignOut, setShowSignOut] = useState(false);
   const [showFeedback, setShowFeedback] = useState(false);
   const [tab, setTab] = useState<'active' | 'check'>('active');
@@ -437,14 +503,38 @@ export default function TenantDashboard({ propertyId, isSuperTenant }: TenantDas
   const { properties: superTenantProperties } = useSuperTenantProperties(isSuperTenant ? user?.id : undefined);
 
   const fullName: string = user?.user_metadata?.full_name || 'Member';
-  const firstName = fullName.split(' ')[0];
   const avatarUrl: string | undefined = user?.user_metadata?.avatar_url || user?.user_metadata?.user_photo_url;
   const propertyName = String(
     membership?.properties?.find((p: any) => p.id === selectedPropertyId)?.name ||
       superTenantProperties?.find((p: any) => p.property_id === selectedPropertyId)?.name ||
       'Your workplace',
   ).replace(/[\s,]+$/, '');
-  const canSwitch = !!isSuperTenant && (superTenantProperties?.length ?? 0) > 1;
+  // Every property this client can open: tenant / super-tenant memberships plus the super-tenant list.
+  const myProperties: TenantProperty[] = useMemo(() => {
+    const seen = new Map<string, TenantProperty>();
+    for (const p of membership?.properties ?? []) {
+      if (['tenant', 'super_tenant'].includes(String(p.role || '').toLowerCase()) && p.id && !seen.has(p.id))
+        seen.set(p.id, { id: p.id, name: String(p.name || 'Property').replace(/[\s,]+$/, ''), code: p.code, image: p.image_url });
+    }
+    for (const p of superTenantProperties ?? []) {
+      if (p.property_id && !seen.has(p.property_id))
+        seen.set(p.property_id, { id: p.property_id, name: String(p.name || 'Property').replace(/[\s,]+$/, ''), code: p.code });
+    }
+    return [...seen.values()];
+  }, [membership?.properties, superTenantProperties]);
+  const canSwitch = myProperties.length > 1;
+  const [showProperties, setShowProperties] = useState(false);
+  // Switching moves the whole tenant app (Requests, Rooms, Community read the route's property).
+  // Same as the property-selection screen: remember the choice, then open the property root, which sends each
+  // role to its own home. Wait for the sheet to finish closing first: navigating while the Modal is still
+  // closing crashed Fabric on the phone (2026-12-14, "addViewAt ... already has a parent").
+  const switchProperty = (id: string) => {
+    setShowProperties(false);
+    if (id === selectedPropertyId) return;
+    haptics.select();
+    useDashboardStore.getState().setSelectedPropertyId(id);
+    setTimeout(() => router.replace(`/property/${id}` as any), 350);
+  };
 
   const { data, isLoading, isError, error, refetch } = useQuery({
     queryKey: ['tenant_home', selectedPropertyId, user?.id],
@@ -460,6 +550,12 @@ export default function TenantDashboard({ propertyId, isSuperTenant }: TenantDas
     staleTime: 30_000,
   });
   const { refreshing, onRefresh } = usePullToRefresh(refetch);
+  // Live countdown card in the Android tray for my upcoming bookings (owner 2026-12-14, Rapido-style).
+  const upcomingKey = JSON.stringify(data?.myUpcoming ?? null);
+  useEffect(() => {
+    if (data?.myUpcoming) void syncMeetingCountdowns(data.myUpcoming);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [upcomingKey]);
 
   const go = (route: string) => router.push(`/property/${selectedPropertyId}/${route}` as any);
   // Same cache entry as the rooms screen (persisted), so the booking page has its slots at once.
@@ -484,18 +580,18 @@ export default function TenantDashboard({ propertyId, isSuperTenant }: TenantDas
   const ticketW = ticketList.length === 1 ? width - 32 : Math.min(300, width - 64);
 
   const drawerItems = [
-    { label: 'Home', route: 'tenant', icon: LayoutGrid },
-    { label: 'Requests', route: 'tenant/requests', icon: TicketIcon },
-    { label: 'Meeting rooms', route: 'rooms', icon: CalendarDays },
+    { label: 'Home', route: 'tenant', icon: LayoutGrid, section: 'Main' },
+    { label: 'Requests', route: 'tenant/requests', icon: TicketIcon, section: 'Main' },
+    { label: 'Meeting rooms', route: 'rooms', icon: CalendarDays, section: 'Main' },
     // Web TenantDashboard "PPM Calendar" (<PPMCalendar readOnly />): read-only for tenant roles.
-    { label: 'PPM calendar', route: 'ppm', icon: CalendarClock },
-    { label: 'Visitors', route: 'tenant/visitors', icon: Users },
-    { label: 'Community', route: 'tenant/communities', icon: MessagesSquare },
-    { label: 'My company', route: 'tenant/company', icon: Building2 },
-    { label: 'Profile', route: 'profile', icon: UserRound },
-    { label: 'Settings', route: 'settings', icon: Settings },
+    { label: 'PPM calendar', route: 'ppm', icon: CalendarClock, section: 'Main' },
+    { label: 'Visitors', route: 'tenant/visitors', icon: Users, section: 'Building' },
+    { label: 'Community', route: 'tenant/communities', icon: MessagesSquare, section: 'Building' },
+    { label: 'My company', route: 'tenant/company', icon: Building2, section: 'Building' },
+    { label: 'Profile', route: 'profile', icon: UserRound, section: 'Account' },
+    { label: 'Settings', route: 'settings', icon: Settings, section: 'Account' },
     // Web FeedbackModal ("Send Feedback & Issue"): opens the bug report sheet, not a screen.
-    { label: 'Report a bug', route: '#feedback', icon: Bug },
+    { label: 'Report a bug', route: '#feedback', icon: Bug, section: 'Account' },
   ];
 
   // KPI strip: ticket numbers lead when there is ticket work, room numbers lead when there is none.
@@ -606,7 +702,7 @@ export default function TenantDashboard({ propertyId, isSuperTenant }: TenantDas
           title: startMs <= 0 ? `${nb.room} · on now` : `${nb.room} in ${spanText(startMs)}`,
           sub: `Your booking · ${slotTime12(nb.start)} – ${slotTime12(nb.end)}`,
           cta: 'View',
-          onPress: () => go('rooms?tab=bookings'),
+          onPress: () => go(`rooms?tab=bookings&bookingId=${nb.id}`),
         });
       }
     }
@@ -754,7 +850,9 @@ export default function TenantDashboard({ propertyId, isSuperTenant }: TenantDas
           style={[s.row, { marginHorizontal: 16, padding: 14 }]}
           onPress={() => go(data && data.closed > 0 ? 'tenant/requests?filter=closed&raisedBy=me' : 'tenant/requests')}
         >
-          <IconChip icon={CircleCheck} tint="green" size={40} />
+          <Float>
+            <IconChip icon={CircleCheck} tint="green" size={40} />
+          </Float>
           <View style={{ flex: 1, marginLeft: 12 }}>
             <Text style={s.rowTitle}>No open tickets</Text>
             <Text style={s.rowSub}>{data && data.closed > 0 ? `All ${data.closed} requests closed` : 'Raise one any time from the bar above'}</Text>
@@ -783,7 +881,7 @@ export default function TenantDashboard({ propertyId, isSuperTenant }: TenantDas
             <SkeletonBar width={36} height={14} />
           ) : (
             <>
-              <Text style={s.ringNum}>{credit ? hoursText(credit.remaining) : '0h'}</Text>
+              <CountUp value={credit ? hoursText(credit.remaining) : '0h'} duration={900} style={s.ringNum} />
               <Text style={s.ringSub}>{credit ? `of ${hoursText(credit.monthly)}` : 'no credits'}</Text>
             </>
           )}
@@ -804,7 +902,7 @@ export default function TenantDashboard({ propertyId, isSuperTenant }: TenantDas
               <Text style={s.miniTag}>
                 {data.upcomingBookings} booking{data.upcomingBookings === 1 ? '' : 's'}
               </Text>
-              <Text style={[s.miniTag, data.roomsFreeNow > 0 && { backgroundColor: '#E7F8F1', color: OC.successText }]}>
+              <Text style={[s.miniTag, data.roomsFreeNow > 0 && { backgroundColor: OC.primarySoft, color: OC.primaryDark }]}>
                 {data.roomsFreeNow} room{data.roomsFreeNow === 1 ? '' : 's'} free now
               </Text>
             </View>
@@ -813,26 +911,7 @@ export default function TenantDashboard({ propertyId, isSuperTenant }: TenantDas
       </OCard>
 
       {data?.nextBooking ? (
-        <Tap onPress={() => go('rooms')} accessibilityRole="button" style={{ marginHorizontal: 16, marginTop: 10 }}>
-          <LinearGradient colors={['#EAF1FE', '#F1ECFE']} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={s.next}>
-            <View style={s.cal}>
-              <Text style={s.calMon}>
-                {new Date(`${data.nextBooking.date}T00:00:00`).toLocaleDateString('en-IN', { month: 'short' }).toUpperCase()}
-              </Text>
-              <Text style={s.calDay}>{Number(data.nextBooking.date.slice(8, 10))}</Text>
-            </View>
-            <View style={{ flex: 1, marginLeft: 12, minWidth: 0 }}>
-              <Text style={[s.rowTitle, { fontSize: 14 }]} numberOfLines={1}>
-                Your next booking · {nextBookingWhen(data.nextBooking)}
-              </Text>
-              <Text style={s.rowSub} numberOfLines={1}>
-                {slotTime12(data.nextBooking.start)} – {slotTime12(data.nextBooking.end)} · {data.nextBooking.room}
-                {data.nextBooking.location ? `, ${data.nextBooking.location}` : ''}
-              </Text>
-            </View>
-            <ChevronRight size={18} color={OC.textSoft} />
-          </LinearGradient>
-        </Tap>
+        <NextBookingCard nb={data.nextBooking} onPress={() => go(`rooms?tab=bookings&bookingId=${data.nextBooking!.id}`)} style={{ marginHorizontal: 16, marginTop: 10 }} />
       ) : null}
 
       {data && data.rooms.length > 0 ? (
@@ -871,7 +950,7 @@ export default function TenantDashboard({ propertyId, isSuperTenant }: TenantDas
         {/* Dark top: header, raise bar, KPI strip */}
         <LinearGradient colors={[OC.heroFrom, OC.navy, OC.heroTo]} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={[s.top, { paddingTop: insets.top + 8 }]}>
           <View style={s.header}>
-            <Tap onPress={() => setShowDrawer(true)} style={s.glassBtn} accessibilityLabel="Open menu">
+            <Tap onPress={drawer.open} style={s.glassBtn} accessibilityLabel="Open menu">
               <Menu size={20} color="#fff" />
             </Tap>
             <View style={s.avatar}>
@@ -881,17 +960,15 @@ export default function TenantDashboard({ propertyId, isSuperTenant }: TenantDas
                 <Text style={s.avatarText}>{initialsOf(fullName)}</Text>
               )}
             </View>
+            {/* Owner 2026-12-14: a long name must never push the bell off screen. Greeting and name sit on
+                their own lines and the name ends in "…"; the property moved to its own button below. */}
             <View style={{ flex: 1, minWidth: 0 }}>
-              <Text style={s.hi} numberOfLines={1}>
-                {greeting}, {firstName}
+              <Text style={s.hello} numberOfLines={1}>
+                {greeting}
               </Text>
-              <View style={s.siteRow}>
-                <MapPin size={12} color={OC.heroMuted} />
-                <Text style={s.site} numberOfLines={1}>
-                  {propertyName}
-                </Text>
-                {canSwitch ? <ChevronDown size={13} color={OC.heroMuted} /> : null}
-              </View>
+              <Text style={s.hi} numberOfLines={1} ellipsizeMode="tail">
+                {fullName}
+              </Text>
             </View>
             <Tap onPress={openUpdates} style={s.glassBtn} accessibilityLabel="Notifications">
               <Bell size={20} color="#fff" />
@@ -902,6 +979,25 @@ export default function TenantDashboard({ propertyId, isSuperTenant }: TenantDas
               ) : null}
             </Tap>
           </View>
+
+          <Tap
+            style={s.siteBtn}
+            disabled={!canSwitch}
+            onPress={() => setShowProperties(true)}
+            accessibilityRole={canSwitch ? 'button' : 'text'}
+            accessibilityLabel={canSwitch ? `Property ${propertyName}. Switch property` : `Property ${propertyName}`}
+          >
+            <MapPin size={14} color={OC.secondaryLight} />
+            <Text style={s.site} numberOfLines={1} ellipsizeMode="tail">
+              {propertyName}
+            </Text>
+            {canSwitch ? (
+              <View style={s.siteSwitch}>
+                <Text style={s.siteSwitchText}>{myProperties.length}</Text>
+                <ChevronDown size={14} color="#fff" />
+              </View>
+            ) : null}
+          </Tap>
 
           <Tap
             style={s.raise}
@@ -922,7 +1018,7 @@ export default function TenantDashboard({ propertyId, isSuperTenant }: TenantDas
               </Text>
             </View>
             <View style={s.cam}>
-              <Camera size={19} color={OC.primaryDark} />
+              <Camera size={19} color={OC.secondaryDark} />
             </View>
           </Tap>
 
@@ -931,7 +1027,7 @@ export default function TenantDashboard({ propertyId, isSuperTenant }: TenantDas
               <React.Fragment key={k.l}>
                 {i > 0 ? <View style={s.kpiDiv} /> : null}
                 <Tap style={s.kpi} onPress={k.on} accessibilityLabel={`${k.n} ${k.l}`}>
-                  <Text style={[s.kpiNum, k.warn && { color: OC.heroYellow }]}>{k.n}</Text>
+                  <CountUp value={k.n} style={[s.kpiNum, k.warn && { color: OC.heroYellow }]} />
                   <Text style={s.kpiLabel}>{k.l}</Text>
                 </Tap>
               </React.Fragment>
@@ -939,22 +1035,6 @@ export default function TenantDashboard({ propertyId, isSuperTenant }: TenantDas
           </View>
         </LinearGradient>
 
-        {/* Super tenant: switch location (web super tenant picks a property). */}
-        {canSwitch ? (
-          <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginTop: 14 }} contentContainerStyle={{ paddingHorizontal: 16 }}>
-            {superTenantProperties!.map((p: any) => (
-              <FilterChip
-                key={p.property_id}
-                label={p.name}
-                active={p.property_id === selectedPropertyId}
-                onPress={() => {
-                  haptics.select();
-                  setSelectedPropertyId(p.property_id);
-                }}
-              />
-            ))}
-          </ScrollView>
-        ) : null}
 
         {!data && isError ? (
           <OCard style={[s.row, { margin: 16, marginTop: 22, padding: 16 }]} onPress={() => refetch()}>
@@ -1000,8 +1080,9 @@ export default function TenantDashboard({ propertyId, isSuperTenant }: TenantDas
         propertyId={selectedPropertyId}
         organizationId={membership?.org_id ?? ''}
         role="tenant"
+        // Refresh only. Closing here hid the "Request raised" screen the instant the ticket was created
+        // (owner 2026-12-14: "button gets white and no confirmation"); the person closes it from there.
         onSuccess={() => {
-          setShowTicketModal(false);
           refetch();
         }}
       />
@@ -1015,55 +1096,52 @@ export default function TenantDashboard({ propertyId, isSuperTenant }: TenantDas
         canViewAll={false}
         todayLabel={openRoom?.status.label ?? 'Available now'}
         onBooked={() => refetch()}
+        onRefresh={() => refetch()}
       />
-      <NotificationModal visible={showNotifications} onClose={() => setShowNotifications(false)} propertyId={selectedPropertyId} role="tenant" />
+      <NotificationModal
+        visible={showNotifications}
+        onClose={() => setShowNotifications(false)}
+        propertyId={selectedPropertyId}
+        role="tenant"
+        topCard={
+          data?.nextBooking ? (
+            <NextBookingCard
+              nb={data.nextBooking}
+              onPress={() => {
+                setShowNotifications(false);
+                go(`rooms?tab=bookings&bookingId=${data.nextBooking!.id}`);
+              }}
+              style={{ marginBottom: 16 }}
+            />
+          ) : null
+        }
+      />
       <SignOutModal visible={showSignOut} onClose={() => setShowSignOut(false)} onSignOut={signOut} />
       <FeedbackSheet visible={showFeedback} onClose={() => setShowFeedback(false)} propertyId={selectedPropertyId} />
 
-      {/* Menu */}
-      <Modal visible={showDrawer} transparent animationType="fade" statusBarTranslucent onRequestClose={() => setShowDrawer(false)}>
-        <View style={{ flex: 1, flexDirection: 'row' }}>
-          <View style={[s.drawer, { paddingTop: insets.top + 14 }]}>
-            <View style={s.drawerHead}>
-              <AutopilotLogo size={46} variant="dark" />
-              <Tap onPress={() => setShowDrawer(false)} style={s.roundBtnSm} accessibilityLabel="Close menu">
-                <X size={18} color={OC.text} />
-              </Tap>
-            </View>
-            <ScrollView style={{ flex: 1 }} showsVerticalScrollIndicator={false}>
-              {drawerItems.map((item) => {
-                const Icon = item.icon;
-                return (
-                  <Tap
-                    key={item.label}
-                    style={s.drawerItem}
-                    onPress={() => {
-                      setShowDrawer(false);
-                      // Let the drawer modal finish closing before the sheet (a second modal) opens.
-                      if (item.route === '#feedback') setTimeout(() => setShowFeedback(true), 320);
-                      else if (item.route !== 'tenant') go(item.route);
-                    }}
-                  >
-                    <Icon size={19} color={OC.textMuted} />
-                    <Text style={s.drawerLabel}>{item.label}</Text>
-                  </Tap>
-                );
-              })}
-            </ScrollView>
-            <Tap
-              style={[s.drawerItem, { marginBottom: Math.max(insets.bottom, 16) }]}
-              onPress={() => {
-                setShowDrawer(false);
-                setShowSignOut(true);
-              }}
-            >
-              <LogOut size={19} color={OC.errorText} />
-              <Text style={[s.drawerLabel, { color: OC.errorText }]}>Sign out</Text>
-            </Tap>
-          </View>
-          <Pressable style={s.backdrop} onPress={() => setShowDrawer(false)} accessibilityLabel="Close menu" />
-        </View>
-      </Modal>
+      {/* Menu: sidebar that follows the finger (components/tenant/SideDrawer) */}
+      <TenantPropertySheet
+        visible={showProperties}
+        properties={myProperties}
+        currentId={selectedPropertyId}
+        onPick={switchProperty}
+        onClose={() => setShowProperties(false)}
+      />
+      <SideDrawerEdge gesture={drawer.edge} />
+      <SideDrawer
+        drawer={drawer}
+        items={drawerItems}
+        activeRoute="tenant"
+        name={fullName}
+        initials={initialsOf(fullName)}
+        place={propertyName}
+        version={appVersionLabel()}
+        onNavigate={(item) => {
+          if (item.route === '#feedback') setShowFeedback(true);
+          else if (item.route !== 'tenant') go(item.route);
+        }}
+        onSignOut={() => setShowSignOut(true)}
+      />
     </View>
   );
 }
@@ -1204,7 +1282,8 @@ const s = StyleSheet.create({
   center: { alignItems: 'center', justifyContent: 'center' },
   row: { flexDirection: 'row', alignItems: 'center' },
 
-  top: { borderBottomLeftRadius: 34, borderBottomRightRadius: 34, paddingBottom: 20 },
+  // Thin bronze rim under the dark hero.
+  top: { borderBottomLeftRadius: 34, borderBottomRightRadius: 34, paddingBottom: 20, borderBottomWidth: 2, borderColor: 'rgba(196,164,121,0.55)' },
   header: { flexDirection: 'row', alignItems: 'center', gap: 11, paddingHorizontal: 16 },
   glassBtn: {
     width: 42,
@@ -1234,7 +1313,7 @@ const s = StyleSheet.create({
   badgeText: { fontFamily: OF.display, fontSize: 10, lineHeight: 12, color: '#fff' },
   need: { flexDirection: 'row', alignItems: 'center', padding: 12, paddingLeft: 12, borderLeftWidth: 4 },
   needIcon: { width: 40, height: 40, borderRadius: 13, alignItems: 'center', justifyContent: 'center' },
-  needCount: { minWidth: 22, height: 22, borderRadius: 11, paddingHorizontal: 6, backgroundColor: '#EF4444', alignItems: 'center', justifyContent: 'center' },
+  needCount: { minWidth: 22, minHeight: 22, borderRadius: 11, paddingHorizontal: 6, backgroundColor: '#EF4444', alignItems: 'center', justifyContent: 'center' },
   needCountText: { fontFamily: OF.display, fontSize: 12, color: '#fff' },
   avatar: {
     width: 44,
@@ -1244,12 +1323,30 @@ const s = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     borderWidth: 2,
-    borderColor: 'rgba(255,255,255,0.35)',
+    borderColor: OC.secondaryLight,
   },
   avatarText: { fontFamily: OF.display, fontSize: 15, color: '#fff' },
+  hello: { fontFamily: OF.body, fontSize: 12.5, lineHeight: 16, color: OC.heroMuted },
   hi: { fontFamily: OF.display, fontSize: 18, lineHeight: 23, color: '#fff' },
-  siteRow: { flexDirection: 'row', alignItems: 'center', gap: 4, marginTop: 1 },
-  site: { fontFamily: OF.body, fontSize: 12.5, color: OC.heroMuted, flexShrink: 1 },
+  siteBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 7,
+    alignSelf: 'flex-start',
+    maxWidth: '100%',
+    marginTop: 14,
+    marginHorizontal: 16,
+    paddingLeft: 12,
+    paddingRight: 6,
+    minHeight: 34,
+    borderRadius: 17,
+    backgroundColor: 'rgba(255,255,255,0.08)',
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.14)',
+  },
+  site: { fontFamily: OF.body, fontSize: 13, color: '#fff', flexShrink: 1, paddingRight: 6 },
+  siteSwitch: { flexDirection: 'row', alignItems: 'center', gap: 2, height: 24, paddingLeft: 8, paddingRight: 5, borderRadius: 12, backgroundColor: 'rgba(255,255,255,0.14)' },
+  siteSwitchText: { fontFamily: OF.display, fontSize: 11.5, color: '#fff' },
 
   raise: {
     marginTop: 18,
@@ -1269,17 +1366,18 @@ const s = StyleSheet.create({
   plus: { width: 46, height: 46, borderRadius: 16, backgroundColor: OC.navy, alignItems: 'center', justifyContent: 'center' },
   raiseTitle: { fontFamily: OF.display, fontSize: 15.5, lineHeight: 20, color: OC.text },
   raiseSub: { fontFamily: OF.body, fontSize: 12, color: OC.textSoft, marginTop: 1 },
-  cam: { width: 40, height: 40, borderRadius: 14, backgroundColor: '#EEF2F4', alignItems: 'center', justifyContent: 'center' },
+  cam: { width: 40, height: 40, borderRadius: 14, backgroundColor: OC.secondarySoft, alignItems: 'center', justifyContent: 'center' },
 
   kpis: { flexDirection: 'row', alignItems: 'center', marginTop: 16, marginHorizontal: 16 },
   kpi: { flex: 1, alignItems: 'center' },
   kpiNum: { fontFamily: OF.display, fontSize: 21, lineHeight: 26, color: '#fff' },
-  kpiLabel: { fontFamily: OF.body, fontSize: 11.5, color: OC.heroMuted, marginTop: 1 },
-  kpiDiv: { width: 1, height: 30, backgroundColor: OC.heroFaint },
+  // Bronze small caps under the hero numbers (web secondary), the 'luxury' accent.
+  kpiLabel: { fontFamily: OF.display, fontSize: 10.5, letterSpacing: 0.8, textTransform: 'uppercase', color: OC.secondaryLight, marginTop: 3 },
+  kpiDiv: { width: 1, height: 30, backgroundColor: 'rgba(196,164,121,0.35)' },
 
   secHead: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'baseline', marginTop: 22, marginBottom: 12, marginHorizontal: 18 },
   secTitle: { fontFamily: OF.display, fontSize: 17, color: OC.text },
-  secLink: { fontFamily: OF.display, fontSize: 13, color: OC.primaryDark },
+  secLink: { fontFamily: OF.display, fontSize: 13, color: OC.secondaryDark },
 
   tabs: { gap: 8, paddingHorizontal: 16, paddingBottom: 12 },
   tab: {
@@ -1295,7 +1393,7 @@ const s = StyleSheet.create({
   },
   tabOn: { backgroundColor: OC.navy, borderColor: OC.navy },
   tabText: { fontFamily: OF.body, fontSize: 13, color: OC.text },
-  tabCount: { minWidth: 20, height: 20, borderRadius: 10, paddingHorizontal: 6, backgroundColor: '#EEF2F4', alignItems: 'center', justifyContent: 'center' },
+  tabCount: { minWidth: 20, minHeight: 20, borderRadius: 10, paddingHorizontal: 6, backgroundColor: '#EEF2F4', alignItems: 'center', justifyContent: 'center' },
   tabCountText: { fontFamily: OF.display, fontSize: 11, color: OC.text },
 
   tk: { padding: 16 },
@@ -1317,7 +1415,7 @@ const s = StyleSheet.create({
   whoName: { fontFamily: OF.display, fontSize: 12.5, color: OC.text },
   whoRole: { fontFamily: OF.body, fontSize: 11, color: OC.textSoft },
 
-  smallBtn: { height: 36, paddingHorizontal: 14, borderRadius: OR.pill, alignItems: 'center', justifyContent: 'center', marginLeft: 8 },
+  smallBtn: { minHeight: 36, paddingHorizontal: 14, borderRadius: OR.pill, alignItems: 'center', justifyContent: 'center', marginLeft: 8 },
   btnGhostGrey: { borderWidth: 1.5, borderColor: OC.border },
   smallBtnText: { fontFamily: OF.display, fontSize: 13 },
 
@@ -1340,7 +1438,7 @@ const s = StyleSheet.create({
   },
   next: { flexDirection: 'row', alignItems: 'center', padding: 12, paddingHorizontal: 14, borderRadius: OR.xl, borderWidth: 1, borderColor: '#DDE6F7' },
   cal: { width: 44, height: 48, borderRadius: 12, backgroundColor: '#fff', alignItems: 'center', justifyContent: 'center', ...shadowCard },
-  calMon: { fontFamily: OF.display, fontSize: 9, letterSpacing: 0.6, color: OC.error },
+  calMon: { fontFamily: OF.display, fontSize: 9, letterSpacing: 0.6, color: OC.secondaryDark },
   calDay: { fontFamily: OF.display, fontSize: 18, lineHeight: 21, color: OC.text },
 
   room: { width: 236, overflow: 'hidden', padding: 0 },
@@ -1373,7 +1471,7 @@ const s = StyleSheet.create({
     paddingVertical: 1,
   },
   slots: { flexDirection: 'row', gap: 6, marginTop: 10 },
-  slot: { flex: 1, height: 30, borderRadius: 10, borderWidth: 1, borderColor: OC.border, alignItems: 'center', justifyContent: 'center' },
+  slot: { flex: 1, minHeight: 30, borderRadius: 10, borderWidth: 1, borderColor: OC.border, alignItems: 'center', justifyContent: 'center' },
   slotX: { backgroundColor: '#F1F5F9', borderColor: '#F1F5F9' },
   slotPartial: { borderColor: '#FCD9A8', backgroundColor: '#FFFBF3' },
   slotDot: { position: 'absolute', top: 4, right: 5, width: 5, height: 5, borderRadius: 3, backgroundColor: OC.warning },

@@ -102,13 +102,17 @@ export async function PATCH(request: NextRequest, context: { params: Promise<{ i
       return NextResponse.json({ error: "Cannot cancel a past or already started booking" }, { status: 400 });
     }
 
-    const permission = await canCancelBooking(auth.user.id, booking);
+    // Speed (owner 2026-12-14: "cancel takes so much time"): the two checks are independent reads, so run
+    // them together instead of one after the other.
+    const [permission, bookerIsCreditExempt] = await Promise.all([
+      canCancelBooking(auth.user.id, booking),
+      isCreditExemptBooker(booking.user_id, booking.organization_id),
+    ]);
     if (!permission.allowed) {
       return NextResponse.json({ error: permission.error || "Forbidden" }, { status: 403 });
     }
 
     const durationHours = calculateDurationHours(booking.start_time, booking.end_time);
-    const bookerIsCreditExempt = await isCreditExemptBooker(booking.user_id, booking.organization_id);
     if (!bookerIsCreditExempt) {
       // Same RPC as web: locks the credit row and writes the 'refunded' credit log entry.
       const { error: refundError } = await admin.rpc("refund_meeting_room_credit", {
@@ -137,22 +141,30 @@ export async function PATCH(request: NextRequest, context: { params: Promise<{ i
       return NextResponse.json({ error: "Failed to cancel booking" }, { status: 500 });
     }
 
-    try {
-      const { data: property } = await admin
-        .from("properties")
-        .select("organization_id")
-        .eq("id", booking.property_id)
-        .maybeSingle();
-      await admin.from("property_activities").insert({
-        organization_id: property?.organization_id,
-        property_id: booking.property_id,
-        created_by: auth.user.id,
-        type: "booking_cancelled",
-        status: "completed"
-      });
-    } catch (activityError) {
-      console.error("[saas-mobile-server] meeting-room-bookings/[id] activity log failed:", activityError);
-    }
+    // Activity log after the reply, like the admin notification below: the person does not wait for it.
+    const performedBy = auth.user.id;
+    void (async () => {
+      try {
+        let organizationId = booking.organization_id as string | null | undefined;
+        if (!organizationId) {
+          const { data: property } = await admin
+            .from("properties")
+            .select("organization_id")
+            .eq("id", booking.property_id)
+            .maybeSingle();
+          organizationId = property?.organization_id;
+        }
+        await admin.from("property_activities").insert({
+          organization_id: organizationId,
+          property_id: booking.property_id,
+          created_by: performedBy,
+          type: "booking_cancelled",
+          status: "completed"
+        });
+      } catch (activityError) {
+        console.error("[saas-mobile-server] meeting-room-bookings/[id] activity log failed:", activityError);
+      }
+    })();
 
     notifyPropertyAdminsOfCancellation(booking).catch((err) => {
       console.error("[saas-mobile-server] meeting-room-bookings/[id] notification error:", err);

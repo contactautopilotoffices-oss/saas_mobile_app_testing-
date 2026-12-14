@@ -10,6 +10,7 @@ import TasksEntryButton from '@/components/tasks/TasksEntryButton';
 import BookRoomEntryButton from '@/components/book-room/BookRoomEntryButton';
 import { hasHrNavRole } from '@/utils/roleNavFilter';
 import { LoginRedirect } from '@/lib/goToLogin';
+import { useDashboardStore } from '@/stores/dashboardStore';
 
 export default function Index() {
   const { user, isLoading, membership, isMembershipLoading, signOut } = useAuth();
@@ -90,7 +91,10 @@ export default function Index() {
       return <Redirect href="/super-admin" />;
     }
 
-    const firstProperty = membership.properties[0];
+    // The property the person last picked (tenant header switch, property selection) when they still have it;
+    // otherwise the first one. Owner 2026-12-14: switching to SS Plaza bounced back to the first property.
+    const savedId = useDashboardStore.getState().selectedPropertyId;
+    const firstProperty = membership.properties.find((p) => p.id === savedId) ?? membership.properties[0];
     if (__DEV__) {
       console.log('[Index] Redirecting to property:', firstProperty.id, firstProperty.name);
     }

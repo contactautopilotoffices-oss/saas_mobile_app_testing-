@@ -2,7 +2,8 @@ import { NextResponse } from 'next/server';
 import { fetchWithKeys, hasProviderKey } from '@/lib/llm/providerKeys';
 
 const GROQ_API_URL = 'https://api.groq.com/openai/v1/chat/completions';
-const GROQ_MODEL = 'llama-3.3-70b-versatile';
+// llama-3.3-70b-versatile was retired by Groq (404), so Fix grammar always failed.
+const GROQ_MODEL = 'openai/gpt-oss-120b';
 
 export async function POST(request: Request) {
   try {
@@ -27,12 +28,24 @@ export async function POST(request: Request) {
         messages: [
           {
             role: 'system',
-            content:
-              'You are a concise grammar and writing assistant. Take the user\'s ticket description and fix only grammar, spelling, and sentence structure. Keep the original meaning, facts, and length. Preserve @mentions, names, locations, and numbers exactly. Do NOT add new details, expand the description, rewrite it as a full ticket, or add bullet points or facility context. Return ONLY the corrected text with no preamble or quotes.',
+            // Owner 2026-12-11: "Cleaning js required" only got a capital letter. These are office facility requests
+            // typed fast on a phone, so typos are fixed by context (js → is, lite → light) and the result reads as a
+            // proper sentence, still without inventing details.
+            content: [
+              'You correct maintenance / facility requests that office tenants type quickly on a phone.',
+              'Rewrite the text as clear, correct English: fix spelling, typos and grammar, and make it a complete sentence.',
+              'Read typos in the context of an office building: e.g. "js" means "is", "lite" means "light", "ac" means "AC", "pls" means "please", "wrking" means "working".',
+              'Do not treat short words as technology names unless the text is clearly about IT.',
+              'Keep the meaning and every fact (room, floor, numbers, names, @mentions) exactly; do not add details, causes or urgency that are not there.',
+              'Keep it about the same length; no bullet points, no greeting, no sign-off.',
+              'If the text is in Hindi or Hinglish, keep the language but fix the spelling.',
+              'Return ONLY the corrected text, with no quotes or explanation.',
+            ].join(' '),
           },
           { role: 'user', content: text },
         ],
         temperature: 0.1,
+        reasoning_effort: 'low',
         max_tokens: 800,
       }),
     }));

@@ -13,8 +13,10 @@
  * 3. Splash hides via onReady callback
  * 4. Children render with data already available
  */
+import { Pulse } from '@/components/ui/motion';
+import { AutopilotLogo } from '@/components/ui/AutopilotLogo';
 import React, { useEffect, useState } from 'react';
-import { View, ActivityIndicator, StyleSheet, Text } from 'react-native';
+import { View, StyleSheet } from 'react-native';
 import { perfMark } from '@/lib/perf';
 import { PersistQueryClientProvider } from '@tanstack/react-query-persist-client';
 import {
@@ -78,10 +80,12 @@ import SkeletonLoader from '@/components/dashboard/lovable/SkeletonLoader';
 // ────────────────────────────────────────────────────────────────
 
 export function PersistLoadingScreen() {
+  // Owner 2026-12-14 (loading animations): the Autopilot logo breathing instead of a spinner and "Loading...".
   return (
-    <View style={styles.loading}>
-      <ActivityIndicator size="large" color="#5EEAD4" />
-      <Text style={styles.loadingText}>Loading...</Text>
+    <View style={styles.loading} accessibilityLabel="Loading" accessibilityRole="progressbar">
+      <Pulse>
+        <AutopilotLogo size={120} variant="light" />
+      </Pulse>
     </View>
   );
 }

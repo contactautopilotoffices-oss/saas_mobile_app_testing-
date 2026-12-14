@@ -11,7 +11,8 @@
         "buildType": "apk"
       },
       "env": {
-        "NODE_VERSION": "20"
+        "NODE_VERSION": "20",
+        "EXPO_PUBLIC_USE_RN_FETCH": "1"
       }
     },
     "preview": {
@@ -21,13 +22,15 @@
         "buildType": "apk"
       },
       "env": {
-        "SENTRY_DISABLE_AUTO_UPLOAD": "true"
+        "SENTRY_DISABLE_AUTO_UPLOAD": "true",
+        "EXPO_PUBLIC_USE_RN_FETCH": "1"
       }
     },
     "production": {
       "autoIncrement": true,
       "env": {
-        "SENTRY_AUTH_TOKEN": "SENTRY_AUTH_TOKEN"
+        "SENTRY_AUTH_TOKEN": "SENTRY_AUTH_TOKEN",
+        "EXPO_PUBLIC_USE_RN_FETCH": "1"
       }
     }
   },

@@ -22,6 +22,8 @@ import {
   Pressable,
   Linking,
 } from 'react-native';
+import Animated, { useAnimatedStyle } from 'react-native-reanimated';
+import { BusySweep, useFillIn } from '@/components/ui/motion';
 import { LinearGradient } from 'expo-linear-gradient';
 import { AtSign, PackagePlus, Store, UserCog, Search, PauseCircle, ChevronLeft, ChevronRight, MoreHorizontal, Send, Clock, Check, Users, Package, ClipboardList, Tag, QrCode, FileText, Trash2, XCircle, Phone, MessageCircle, MapPin, Plus, Play } from 'lucide-react-native';
 import { OC, OF, shadowCard } from '@/components/ops/theme';
@@ -129,6 +131,8 @@ interface Ticket {
   assigned_to?: string | null;
   assignee: { id: string; full_name: string; user_photo_url?: string | null; property_memberships?: { role: string; property_id: string }[] } | null;
   creator:  { id: string; full_name: string; email?: string; property_memberships?: { role: string; property_id: string }[] } | null;
+  creator_role?: string | null;
+  assignee_role?: string | null;
   location?: string;
   internal?: boolean | null;
   is_internal?: boolean | null;
@@ -387,6 +391,10 @@ function TicketDetailScreen() {
   const [selectedMediaSlot, setSelectedMediaSlot] = useState<'before' | 'after' | null>(null);
   const [showMediaActions, setShowMediaActions] = useState(false);
   const [showImagePreview, setShowImagePreview] = useState(false);
+  const [heroSlide, setHeroSlide] = useState<number | null>(null);
+  const heroScrollRef = useRef<ScrollView>(null);
+  const heroPausedUntil = useRef(0);
+  const [heroWidth, setHeroWidth] = useState(Dimensions.get('window').width);
   const [showVideoPreview, setShowVideoPreview] = useState(false);
   const [previewMediaUrl, setPreviewMediaUrl] = useState<string | null>(null);
 
@@ -483,7 +491,8 @@ function TicketDetailScreen() {
       );
 
       return {
-        ticket: ticketData as Ticket,
+        // Web abcdbba3: real roles of who raised it / who is servicing it (property role, else org role)
+        ticket: { ...ticketData, creator_role: details.creatorRole ?? null, assignee_role: details.assigneeRole ?? null } as Ticket,
         currentUserRole: userRole,
         comments: commentData,
         activities: (details.activities ?? []) as Activity[],
@@ -1121,8 +1130,10 @@ function TicketDetailScreen() {
   // creator's own title/description edit; the assignee keeps Start Work (its own route).
   const isStaff = isTicketStaffMember(membership, propertyId as string, ticket?.organization_id ?? null, userProfile?.is_master_admin);
   const isOwner = Boolean(authUser?.id && (ticket?.raised_by ?? ticket?.creator?.id) === authUser.id);
-  // Web: canDelete = (isOwner && (mst || staff)) || canManage
-  const canDelete = (isOwner && (webRole === 'mst' || webRole === 'staff')) || canManage;
+  // Server DELETE /api/tickets/[id] (web saas_one route.ts:722-725 and the mobile server) lets the person who
+  // raised a ticket delete it whatever their role. The web screen only showed it to MST/staff creators; owner
+  // 2026-12-11: a client must be able to delete their own ticket, so the button follows the server rule.
+  const canDelete = isOwner || canManage;
   // Web: Claim Request for staff on an open/waitlist ticket nobody holds yet
   const canClaim = isStaff && webRole === 'staff' && ['open', 'waitlist'].includes(ticket?.status ?? '') && !ticket?.assigned_to;
   // Web: Force Close for admins while the ticket is not closed
@@ -1286,6 +1297,21 @@ function TicketDetailScreen() {
     />
   ), [comments, isTenant, authUser?.id]);
 
+  const heroCount = (ticket?.photo_before_url ? 1 : 0) + (ticket?.photo_after_url ? 1 : 0);
+  const heroStart = heroCount > 1 && ['resolved', 'closed', 'completed', 'pending_validation'].includes(String(ticket?.status)) ? 1 : 0;
+  useEffect(() => {
+    if (heroCount < 2 || showImagePreview) return;
+    const t = setInterval(() => {
+      if (Date.now() < heroPausedUntil.current) return;
+      setHeroSlide((cur) => {
+        const next = ((cur ?? heroStart) + 1) % heroCount;
+        heroScrollRef.current?.scrollTo({ x: next * heroWidth, animated: true });
+        return next;
+      });
+    }, 3500);
+    return () => clearInterval(t);
+  }, [heroCount, heroWidth, heroStart, showImagePreview]);
+
   if (loading || isLoading || (!ticket && (isLoading || isFetching))) {
     return <TicketDetailSkeleton />;
   }
@@ -1445,13 +1471,45 @@ function TicketDetailScreen() {
   const photoCount = [ticket.photo_before_url || ticket.video_before_url, ticket.photo_after_url || ticket.video_after_url].filter(Boolean).length;
   // Owner 2026-11-20: once the work is done the hero shows the after (closing) photo; before that, the before photo.
   const workDone = ['resolved', 'closed', 'completed', 'pending_validation'].includes(String(ticket.status));
-  const heroPhotoUrl = workDone ? ticket.photo_after_url || ticket.photo_before_url : ticket.photo_before_url || ticket.photo_after_url;
-  const heroPhoto = heroPhotoUrl ? resolveStorageUrl(heroPhotoUrl) : null;
-  const heroIsAfter = !!heroPhotoUrl && heroPhotoUrl === ticket.photo_after_url;
+  // Owner 2026-12-11: swipe the header photo sideways to see before and after.
+  const heroPhotos = [
+    ticket.photo_before_url ? { kind: 'Before' as const, uri: resolveStorageUrl(ticket.photo_before_url) } : null,
+    ticket.photo_after_url ? { kind: 'After' as const, uri: resolveStorageUrl(ticket.photo_after_url) } : null,
+  ].filter(Boolean) as { kind: 'Before' | 'After'; uri: string }[];
+  const heroIdx = heroSlide ?? heroStart;
+  const heroPhoto = heroPhotos[heroIdx]?.uri ?? heroPhotos[0]?.uri ?? null;
+  const heroIsAfter = heroPhotos[heroIdx]?.kind === 'After';
+  // Owner 2026-12-11: before → after plays on its own like a slideshow. A swipe by hand pauses it for a while;
+  // it stops while a photo is open full screen.
   const propertyName = String((ticket as any).property?.name ?? (membership?.properties ?? []).find((p: any) => p.id === propertyId)?.name ?? '').replace(/[\s,]+$/, '');
-  const raisedAt = ticket.created_at ? new Date(ticket.created_at).toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit' }) : '';
-  const creatorRole = ticket.creator?.property_memberships?.find((m: any) => m.property_id === propertyId)?.role?.replace(/_/g, ' ')?.replace(/\b\w/g, (l: string) => l.toUpperCase());
-  const assigneeRole = ticket.assignee?.property_memberships?.find((m: any) => m.property_id === propertyId)?.role?.replace(/_/g, ' ')?.replace(/\b\w/g, (l: string) => l.toUpperCase());
+  // Owner 2026-12-14: "Raised 1:17 pm" had no day. Today → time only, else "12 Dec, 1:17 pm".
+  // Owner 2026-12-14: the header cut long requests off. Titles are stored cut at ~100 characters, so when the
+  // title is just the start of the description the header shows the whole description instead, and the
+  // font steps down with the length so all of it fits in the photo header.
+  const heroText = (() => {
+    const t = String(ticket.title ?? '').trim();
+    const d = String(ticket.description ?? '').trim();
+    if (!d) return t;
+    const norm = (x: string) => x.replace(/\s+/g, ' ').replace(/[.…]+$/, '').toLowerCase();
+    return d.length > t.length && norm(d).startsWith(norm(t).slice(0, Math.max(20, norm(t).length - 3))) ? d.split('\n')[0].trim() : t;
+  })();
+  const heroFit = (() => {
+    const n = heroText.length;
+    if (n <= 70) return { fontSize: 24, lineHeight: 30, lines: 3 };
+    if (n <= 120) return { fontSize: 20, lineHeight: 25, lines: 5 };
+    if (n <= 180) return { fontSize: 17, lineHeight: 22, lines: 6 };
+    if (n <= 260) return { fontSize: 15, lineHeight: 19.5, lines: 7 };
+    return { fontSize: 13.5, lineHeight: 18, lines: 8 };
+  })();
+  const raisedAt = (() => {
+    if (!ticket.created_at) return '';
+    const d = new Date(ticket.created_at);
+    const time = d.toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit' });
+    if (d.toDateString() === new Date().toDateString()) return `today ${time}`;
+    return `${d.toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })}, ${time}`;
+  })();
+  const creatorRole = (ticket.creator_role ?? ticket.creator?.property_memberships?.find((m: any) => m.property_id === propertyId)?.role)?.replace(/_/g, ' ')?.replace(/\b\w/g, (l: string) => l.toUpperCase());
+  const assigneeRole = (ticket.assignee_role ?? ticket.assignee?.property_memberships?.find((m: any) => m.property_id === propertyId)?.role)?.replace(/_/g, ' ')?.replace(/\b\w/g, (l: string) => l.toUpperCase());
   const skillName = ticket.skill_group ? (typeof ticket.skill_group === 'string' ? ticket.skill_group.replace(/_/g, ' ').replace(/\b\w/g, (l: string) => l.toUpperCase()) : (ticket.skill_group as any).name) : null;
   const initialsOf = (n?: string | null) => (n || '?').split(' ').filter(Boolean).map((w) => w[0]).join('').slice(0, 2).toUpperCase();
   // Web PATCH rule (parity audit 2026-11-22): creator, property admin / MST / staff, org super admin, or the
@@ -1571,11 +1629,37 @@ function TicketDetailScreen() {
           refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={OC.primary} colors={[OC.primary]} progressViewOffset={insets.top + 40} />}
         >
           {/* Hero: before photo (else the after photo, else a dark card), status, SLA, title */}
-          <View style={[tv.hero, activeTab === 'chat' && tv.heroCompact, { paddingTop: insets.top + 8 }]}>
-            {heroPhoto ? (
-              <Pressable style={StyleSheet.absoluteFill} onPress={() => { setPreviewMediaUrl(heroPhoto); setShowImagePreview(true); }} accessibilityLabel="Open photo">
-                <ExpoImage source={{ uri: heroPhoto }} style={StyleSheet.absoluteFill} contentFit="cover" cachePolicy="memory-disk" transition={150} />
-              </Pressable>
+          <View
+            style={[tv.hero, activeTab === 'chat' && tv.heroCompact, { paddingTop: insets.top + 8 }]}
+            onLayout={(e) => setHeroWidth(e.nativeEvent.layout.width)}
+          >
+            {heroPhotos.length ? (
+              <ScrollView
+                ref={heroScrollRef}
+                horizontal
+                pagingEnabled
+                onScrollBeginDrag={() => { heroPausedUntil.current = Date.now() + 8000; }}
+                showsHorizontalScrollIndicator={false}
+                style={StyleSheet.absoluteFill}
+                contentOffset={{ x: heroStart * heroWidth, y: 0 }}
+                scrollEnabled={heroPhotos.length > 1}
+                onMomentumScrollEnd={(e) => {
+                  const i = Math.round(e.nativeEvent.contentOffset.x / Math.max(1, heroWidth));
+                  if (i !== heroIdx && Date.now() < heroPausedUntil.current) haptics.tap();
+                  setHeroSlide(i);
+                }}
+              >
+                {heroPhotos.map((p) => (
+                  <Pressable
+                    key={p.kind}
+                    style={{ width: heroWidth, height: '100%' }}
+                    onPress={() => { setSelectedMediaSlot(p.kind === 'Before' ? 'before' : 'after'); setPreviewMediaUrl(p.uri); setShowImagePreview(true); }}
+                    accessibilityLabel={`Open ${p.kind.toLowerCase()} photo`}
+                  >
+                    <ExpoImage source={{ uri: p.uri }} style={StyleSheet.absoluteFill} contentFit="cover" cachePolicy="memory-disk" transition={150} />
+                  </Pressable>
+                ))}
+              </ScrollView>
             ) : null}
             <LinearGradient colors={heroPhoto ? ['rgba(35,56,62,0.22)', 'rgba(35,56,62,0.45)', 'rgba(35,56,62,0.92)'] : [OC.heroFrom, OC.heroTo]} style={StyleSheet.absoluteFill} pointerEvents="none" />
             <View style={tv.heroTop}>
@@ -1623,14 +1707,30 @@ function TicketDetailScreen() {
                     <Text style={[tv.chipText, { color: '#B91C1C' }]}>CRITICAL</Text>
                   </View>
                 ) : null}
-                {photoCount ? (
+                {heroPhotos.length ? (
+                  <View style={[tv.chip, { backgroundColor: 'rgba(255,255,255,0.18)', flexDirection: 'row', alignItems: 'center', gap: 6 }]}>
+                    <Text style={[tv.chipText, { color: '#fff' }]}>{heroIsAfter ? 'AFTER' : 'BEFORE'}</Text>
+                    {heroPhotos.length > 1 ? (
+                      <View style={{ flexDirection: 'row', gap: 4 }}>
+                        {heroPhotos.map((p, i) => (
+                          <View key={p.kind} style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: i === heroIdx ? '#fff' : 'rgba(255,255,255,0.4)' }} />
+                        ))}
+                      </View>
+                    ) : null}
+                  </View>
+                ) : photoCount ? (
                   <View style={[tv.chip, { backgroundColor: 'rgba(255,255,255,0.18)' }]}>
-                    <Text style={[tv.chipText, { color: '#fff' }]}>{heroIsAfter ? 'After photo · ' : ''}{photoCount}/2 photos</Text>
+                    <Text style={[tv.chipText, { color: '#fff' }]}>{photoCount}/2 media</Text>
                   </View>
                 ) : null}
               </View>
-              <Text style={[tv.heroTitle, activeTab === 'chat' && { fontSize: 20, lineHeight: 24 }]} numberOfLines={activeTab === 'chat' ? 1 : 3}>
-                {ticket.title}
+              <Text
+                style={[tv.heroTitle, activeTab === 'chat' ? { fontSize: 20, lineHeight: 24 } : heroFit]}
+                numberOfLines={activeTab === 'chat' ? 1 : heroFit.lines}
+                adjustsFontSizeToFit={activeTab !== 'chat'}
+                minimumFontScale={0.8}
+              >
+                {activeTab === 'chat' ? ticket.title : heroText}
               </Text>
               <Text style={tv.heroMeta} numberOfLines={1}>
                 {[formatTicketNumber(ticket), propertyName, raisedAt ? `Raised ${raisedAt}` : null].filter(Boolean).join(' · ')}
@@ -1648,11 +1748,12 @@ function TicketDetailScreen() {
                   const current = i === stepIndex && !done;
                   return (
                     <React.Fragment key={label}>
-                      {i > 0 ? <View style={[tv.stepLine, i <= stepIndex && { backgroundColor: OC.success }]} /> : null}
+                      {/* Owner 2026-12-14: the line and dots fill one after another when the page opens. */}
+                      {i > 0 ? <StepLineFill filled={i <= stepIndex} delay={(i - 1) * 170} runKey={`${ticket.id}:${stepIndex}`} /> : null}
                       <View style={tv.stepItem}>
-                        <View style={[tv.stepDot, done && tv.stepDone, current && tv.stepCurrent]}>
+                        <StepDotPop delay={i * 170} runKey={`${ticket.id}:${stepIndex}`} active={done || current} style={[tv.stepDot, done && tv.stepDone, current && tv.stepCurrent]}>
                           {done ? <Check size={14} color="#fff" /> : current ? <View style={tv.stepInner} /> : null}
-                        </View>
+                        </StepDotPop>
                         <Text style={[tv.stepLabel, (done || current) && { color: OC.text }]}>{label}</Text>
                       </View>
                     </React.Fragment>
@@ -2088,31 +2189,32 @@ function TicketDetailScreen() {
                 <Text style={[tv.barText, { color: OC.errorText }]}>Not resolved</Text>
               </Pressable>
               <Pressable onPress={() => handleValidate(true)} disabled={updatingStatus} style={[tv.barBtn, { backgroundColor: OC.success }]}>
-                {updatingStatus ? <ActivityIndicator color="#fff" /> : <Check size={18} color="#fff" />}
-                <Text style={tv.barText}>Looks good</Text>
+                <BusySweep busy={updatingStatus} /><Check size={18} color="#fff" />
+                <Text style={tv.barText}>{updatingStatus ? 'Saving…' : 'Looks good'}</Text>
               </Pressable>
             </>
           ) : canResume ? (
             <Pressable onPress={doResume} disabled={pausing} style={[tv.barBtn, { backgroundColor: OC.navy }]}>
-              {pausing ? <ActivityIndicator color="#fff" /> : <Play size={18} color="#fff" />}
-              <Text style={tv.barText}>Resume work</Text>
+              <BusySweep busy={pausing} /><Play size={18} color="#fff" />
+              <Text style={tv.barText}>{pausing ? 'Resuming…' : 'Resume work'}</Text>
             </Pressable>
           ) : canClaim ? (
             <Pressable onPress={handleClaim} disabled={claiming} style={[tv.barBtn, { backgroundColor: OC.navy }]}>
-              {claiming ? <ActivityIndicator color="#fff" /> : <Plus size={18} color="#fff" />}
-              <Text style={tv.barText}>Claim request</Text>
+              <BusySweep busy={claiming} /><Plus size={18} color="#fff" />
+              <Text style={tv.barText}>{claiming ? 'Claiming…' : 'Claim request'}</Text>
             </Pressable>
           ) : canStart ? (
             <Pressable onPress={handleStartWork} disabled={updatingStatus} style={[tv.barBtn, { backgroundColor: OC.navy }]}>
-              {updatingStatus ? <ActivityIndicator color="#fff" /> : <Play size={18} color="#fff" />}
-              <Text style={tv.barText}>Start work</Text>
+              <BusySweep busy={updatingStatus} /><Play size={18} color="#fff" />
+              <Text style={tv.barText}>{updatingStatus ? 'Starting…' : 'Start work'}</Text>
             </Pressable>
           ) : canComplete ? (
             <Pressable onPress={handleCompleteWork} disabled={updatingStatus} style={[tv.barBtn, { backgroundColor: OC.success }]}>
-              {updatingStatus ? <ActivityIndicator color="#fff" /> : <Check size={18} color="#fff" />}
-              <Text style={tv.barText}>{needsCheck ? 'Complete · send for check' : 'Complete task'}</Text>
+              <BusySweep busy={updatingStatus} /><Check size={18} color="#fff" />
+              <Text style={tv.barText}>{updatingStatus ? 'Saving…' : needsCheck ? 'Complete · send for check' : 'Complete task'}</Text>
             </Pressable>
           ) : null}
+          {/* Owner 2026-12-14: keep the ⋯ for everyone, even when Share is its only item. */}
           {moreItems.length ? (
             <Pressable ref={barMenu.ref} onPress={barMenu.open} style={tv.barSquare} accessibilityLabel="More actions">
               <MoreHorizontal size={22} color={OC.text} />
@@ -3595,7 +3697,7 @@ const tv = StyleSheet.create({
   reassignPillText: { fontFamily: OF.display, fontSize: 12, color: OC.primaryDark },
   desc: { fontFamily: OF.body, fontSize: 15, lineHeight: 22, color: OC.text, marginTop: 6 },
   bar: { position: 'absolute', left: 16, right: 16, flexDirection: 'row', alignItems: 'center', gap: 10, backgroundColor: 'rgba(255,255,255,0.97)', borderRadius: 26, padding: 8, ...shadowCard },
-  barBtn: { flex: 1, height: 54, borderRadius: 18, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8 },
+  barBtn: { flex: 1, height: 54, borderRadius: 18, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, overflow: 'hidden' },
   barGhost: { backgroundColor: '#FDECEC' },
   barInfo: { backgroundColor: '#F4F7F8', paddingHorizontal: 12 },
   barText: { fontFamily: OF.display, fontSize: 15, color: '#fff' },
@@ -3613,3 +3715,21 @@ const tv = StyleSheet.create({
   reasonInput: { minHeight: 90, borderRadius: 16, borderWidth: 1, borderColor: OC.border, backgroundColor: '#fff', padding: 12, marginTop: 12, fontFamily: OF.body, fontSize: 15, color: OC.text, textAlignVertical: 'top' },
   moreIcon: { width: 48, height: 48, borderRadius: 16, backgroundColor: '#F4F7F8', alignItems: 'center', justifyContent: 'center' },
 });
+
+/** Progress line that fills green from left to right after `delay` ms (ticket progress card). */
+function StepLineFill({ filled, delay, runKey }: { filled: boolean; delay: number; runKey: string }) {
+  const p = useFillIn(delay, 260, runKey);
+  const fill = useAnimatedStyle(() => ({ width: `${(filled ? p.value : 0) * 100}%` }));
+  return (
+    <View style={[tv.stepLine, { overflow: 'hidden' }]}>
+      <Animated.View style={[{ height: '100%', backgroundColor: OC.success, borderRadius: 2 }, fill]} />
+    </View>
+  );
+}
+
+/** Step dot that pops in (scale + fade of its colour) after `delay` ms when it is done / current. */
+function StepDotPop({ delay, runKey, active, style, children }: { delay: number; runKey: string; active: boolean; style: any; children?: React.ReactNode }) {
+  const p = useFillIn(delay, 300, runKey);
+  const pop = useAnimatedStyle(() => (active ? { opacity: 0.35 + 0.65 * p.value, transform: [{ scale: 0.7 + 0.3 * p.value }] } : {}));
+  return <Animated.View style={[style, pop]}>{children}</Animated.View>;
+}
